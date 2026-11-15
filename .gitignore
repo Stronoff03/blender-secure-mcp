@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+.pytest_cache/
+
+# Blender backups and scene files
+*.blend
+*.blend1
+*.blend2
+*.blend@
+*.bphys
+
+# Rendered images and media exports
+*.png
+*.jpg
+*.jpeg
+*.exr
+*.hdr
+
+# Runtime keys, environment secrets, and logs
+*.key
+*.pem
+*.log
+.env
+.env.*
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
