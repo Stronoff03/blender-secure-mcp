@@ -22,6 +22,8 @@ env/
 *.jpeg
 *.exr
 *.hdr
+# ...except the example renders shown in the README
+!docs/images/*.jpg
 
 # Runtime keys, environment secrets, and logs
 *.key

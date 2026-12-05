@@ -22,6 +22,19 @@ Giving an AI assistant access to Blender makes 3D modeling much faster, but runn
 4. **Cameras, lighting, and rendering**: Place orbiting or target framed cameras, apply lighting rigs (`three_point`, `studio`, `outdoor`, `dramatic`, `night`), inspect viewport screenshots from multiple angles, and trigger final renders.
 5. **Batch execution**: Chain multiple tool calls in a single request to cut down round trips and optionally return a viewport preview right after completion.
 
+## Example: A 100-Floor Skyscraper City
+
+Everything below was modeled, lit, and rendered in Blender through Blender Secure MCP: a 100-floor tower with a lobby, a market, a lounge, and a facade maintenance gondola, standing in a city with streets, parks, people, and planes. The same scene was rendered in day, sunset, and night lighting.
+
+| | |
+|---|---|
+| ![Aerial view of the city at day, with the 100-floor tower in the center](docs/images/city-aerial-day.jpg) | ![Aerial view of the city at sunset](docs/images/city-aerial-sunset.jpg) |
+| **Aerial, day** | **Aerial, sunset** |
+| ![The plaza at the foot of the tower at night, with lit windows and street lamps](docs/images/city-plaza-night.jpg) | ![The city seen from the gondola at floor 100 at sunset](docs/images/city-view-floor100-sunset.jpg) |
+| **Plaza, night** | **View from the floor 100 gondola, sunset** |
+| ![The tower's lobby with reception desk, screens, and seating](docs/images/tower-lobby.jpg) | ![The market inside the tower](docs/images/tower-market.jpg) |
+| **Lobby** | **Market** |
+
 ## Requirements
 
 1. Python 3.10 or newer
@@ -73,3 +86,4 @@ If you have Blender installed locally and want to test the full end to end bridg
 6. `addon/secure_mcp_bridge/`: Blender addon package containing the TCP server, path jail, AST sandbox, and command handlers.
 7. `install_addon.py`: Helper script that installs the addon for the current operating system.
 8. `tests/`: Unit security tests and Blender integration tests.
+9. `docs/images/`: Example renders shown in this README.
