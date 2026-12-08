@@ -64,6 +64,9 @@ def suite(c, errors):
         assert info["materials"] == ["MCP_Color_FF0000"], info["materials"]
         call(c, "create_object", {"kind": "uv_sphere", "name": "Red2", "color": "#FF0000", "location": [3, 0, 0]})
         assert call(c, "get_object_info", {"name": "Red2"})["materials"] == ["MCP_Color_FF0000"]
+        call(c, "create_object", {"kind": "cube", "name": "Brick", "color": "#A03030", "location": [6, 0, 0]})
+        assert call(c, "get_object_info", {"name": "Brick"})["materials"] == ["MCP_Color_A03030"], "named by sRGB hex"
+        call(c, "delete_objects", {"names": ["Brick"]})
 
         step = "render: extension decides format"
         call(c, "setup_camera", {"orbit_azimuth": 30, "orbit_elevation": 20, "frame_objects": ["Red"]})
@@ -174,7 +177,7 @@ def suite(c, errors):
 
         step = "image_plane"
         p = call(c, "image_plane", {"image": "tex/poster.png", "height": 0.5, "name": "Poster",
-                                    "frame": {"width": 0.04, "color": "#2B1D14"}, "location": [0, 1.9, 1.5]})
+                                    "frame": {"width": 0.04, "color": "#2B1D14"}, "location": [0, 1.995, 1.5]})
         assert abs(p["size_m"][0] - 1.0) < 1e-3 and abs(p["size_m"][1] - 0.5) < 1e-3, p
         assert p.get("frame"), p
         m = call(c, "measure", {"objects": ["Poster"]})["objects"][0]
@@ -204,6 +207,15 @@ def suite(c, errors):
         assert "light_outside_room" not in {i["code"] for i in a["issues"]}, a["issues"]
         floating = [o for i in a["issues"] if i["code"] in ("floating", "sunk") for o in i.get("objects", [])]
         assert not any(o.startswith("Lamp") for o in floating), ("touching the floor is not floating", floating)
+        assert not any(o.startswith("Poster") for o in floating), ("a picture on the wall is not floating", floating)
+        dup = [o for i in a["issues"] if i["code"] == "duplicate_vertices" for o in i.get("objects", [])]
+        assert not any(o.startswith("Poster") for o in dup), ("frame mesh is watertight", dup)
+        call(c, "create_shape", {"kind": "rounded_box", "name": "FloatBox", "size": [0.6, 0.6, 0.6],
+                                 "location": [0, 0, 1.2]})
+        a = call(c, "scene_audit", {})
+        floating = [o for i in a["issues"] if i["code"] == "floating" for o in i.get("objects", [])]
+        assert any(o.startswith("FloatBox") for o in floating), ("a box in mid-air is still floating", a["issues"])
+        call(c, "delete_objects", {"names": ["FloatBox"]})
         call(c, "create_object", {"kind": "light", "light_type": "POINT", "name": "Outside", "location": [0, -6, 2]})
         a = call(c, "scene_audit", {})
         assert "light_outside_room" in {i["code"] for i in a["issues"]}, a["issues"]

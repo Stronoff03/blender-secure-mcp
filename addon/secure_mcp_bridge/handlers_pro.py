@@ -126,6 +126,26 @@ def _surface_below(scene, deps, obj, x, y, z, ignore=()):
     return best_z, best_obj
 
 
+def _wall_mounted(scene, obj, mn, mx, max_thickness=0.15, max_gap=0.03):
+    """True when a THIN object (picture, mirror, TV, shelf, wall lamp) sits flush against the side of
+    another object (a wall), so hanging above the floor is intended, not 'floating'."""
+    own = {obj.name} | {c.name for c in obj.children_recursive}
+    for k in (0, 1):
+        if mx[k] - mn[k] > max_thickness:
+            continue
+        other = 1 - k
+        for b in scene.objects:
+            if b.name in own or b.type not in GEOM_TYPES or not b.visible_get():
+                continue
+            bmn, bmx = _aabb(b, False)
+            if bmn.z >= mx.z or bmx.z <= mn.z or bmn[other] >= mx[other] or bmx[other] <= mn[other]:
+                continue
+            gap = max(bmn[k] - mx[k], mn[k] - bmx[k])
+            if -max_gap <= gap <= max_gap:
+                return True
+    return False
+
+
 def _obj_report(o):
     mn, mx = _aabb(o)
     return {"name": o.name, "location": H._round_vec(o.matrix_world.to_translation(), 4),
@@ -608,6 +628,8 @@ def cmd_scene_audit(params, ctx):
                 continue
             gap_z = mn.z - surf
             if gap_z > max(0.01, 0.02 * height):
+                if _wall_mounted(scene, o, mn, mx):
+                    continue
                 floating.append("%s (%.3f yukarıda, altında '%s')" % (o.name, gap_z, below.name))
             elif -gap_z > max(0.02, 0.05 * height):
                 sunk.append("%s (%.3f, '%s' içine)" % (o.name, -gap_z, below.name))

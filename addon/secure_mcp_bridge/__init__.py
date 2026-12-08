@@ -260,7 +260,9 @@ def register():
         default="RESTRICTED",
         update=lambda self, ctx: set_effective_python_mode(self.secure_mcp_python_mode),
     )
-    bpy.app.timers.register(_deferred_autostart, first_interval=0.2)
+    # persistent: Blender drops non-persistent timers when it loads a file, so without it the bridge never
+    # auto-started when Blender was launched with a .blend on the command line (blender_launch filename=...).
+    bpy.app.timers.register(_deferred_autostart, first_interval=0.2, persistent=True)
 
 
 def unregister():

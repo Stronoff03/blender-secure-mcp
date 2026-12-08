@@ -224,19 +224,25 @@ def cmd_pbr_material(params, ctx):
 # --------------------------------------------------------------------------
 
 def _frame_mesh(w, h, fw, depth):
-    """Four bars around a w x h picture in the XZ plane; the picture's front is at y=0 and the frame
-    sticks out towards -Y by 'depth'."""
+    """A closed rectangular ring around a w x h picture in the XZ plane; the picture's front is at y=0
+    and the frame sticks out towards -Y by 'depth'. One watertight mesh (no coincident vertices)."""
     bm = bmesh.new()
     try:
         hw, hh = w * 0.5, h * 0.5
-        bars = [(-hw - fw, -hw, -hh - fw, hh + fw), (hw, hw + fw, -hh - fw, hh + fw),
-                (-hw, hw, hh, hh + fw), (-hw, hw, -hh - fw, -hh)]
-        for x0, x1, z0, z1 in bars:
-            res = bmesh.ops.create_cube(bm, size=1.0)
-            vs = res["verts"]
-            for v in vs:
-                v.co = Vector((x0 + (v.co.x + 0.5) * (x1 - x0), -depth * (0.5 - v.co.y) + 0.002,
-                               z0 + (v.co.z + 0.5) * (z1 - z0)))
+        outer = [(-hw - fw, -hh - fw), (hw + fw, -hh - fw), (hw + fw, hh + fw), (-hw - fw, hh + fw)]
+        inner = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+        y_back, y_front = 0.002, 0.002 - depth
+        of = [bm.verts.new((x, y_front, z)) for x, z in outer]
+        inf = [bm.verts.new((x, y_front, z)) for x, z in inner]
+        ob = [bm.verts.new((x, y_back, z)) for x, z in outer]
+        inb = [bm.verts.new((x, y_back, z)) for x, z in inner]
+        for i in range(4):
+            j = (i + 1) % 4
+            bm.faces.new((of[i], of[j], inf[j], inf[i]))      # front ring
+            bm.faces.new((ob[i], inb[i], inb[j], ob[j]))      # back ring
+            bm.faces.new((of[i], ob[i], ob[j], of[j]))        # outer side
+            bm.faces.new((inf[i], inf[j], inb[j], inb[i]))    # inner side
+        bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
         bmesh.ops.bevel(bm, geom=list(bm.edges), offset=min(fw, depth) * 0.08, segments=2, profile=0.5,
                         affect="EDGES", clamp_overlap=True)
         me = bpy.data.meshes.new("Frame")

@@ -724,7 +724,11 @@ def cmd_create_object(params, ctx):
     if preset_mat is None and "color" in params and kind != "light" and hasattr(obj.data, "materials"):
         # 'color' on geometry = a simple colored material (reused for the same color).
         rgba = _parse_color(params["color"], with_alpha=True)
-        mat_name = "MCP_Color_%02X%02X%02X" % tuple(int(round(max(0.0, min(1.0, c)) * 255)) for c in rgba[:3])
+        # Name by the sRGB hex the user thinks in ('#A03030' -> MCP_Color_A03030), not the linear value.
+        def _to_srgb(c):
+            c = max(0.0, min(1.0, c))
+            return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+        mat_name = "MCP_Color_%02X%02X%02X" % tuple(int(round(_to_srgb(c) * 255)) for c in rgba[:3])
         preset_mat = bpy.data.materials.get(mat_name)
         if preset_mat is None:
             preset_mat = bpy.data.materials.new(mat_name)
