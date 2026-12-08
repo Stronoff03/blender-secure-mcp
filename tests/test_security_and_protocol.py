@@ -177,7 +177,7 @@ class TestMcpStdioProtocol(unittest.TestCase):
         self.assertEqual(lines[0]["id"], 1)
         self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "blender-secure-mcp")
         tools = lines[1]["result"]["tools"]
-        self.assertEqual(len(tools), 42)
+        self.assertEqual(len(tools), 45)
         self.assertEqual(set(t["name"] for t in tools), set(TOOLS_BY_NAME.keys()))
 
     def test_schema_validation_catches_bad_args(self):
@@ -202,6 +202,54 @@ class TestMcpStdioProtocol(unittest.TestCase):
         ):
             with self.assertRaises(SchemaError):
                 McpServer._prepare_batch({"commands": bad})
+
+    def test_v31_schemas(self):
+        validate({"material": "Parke", "maps": {"base_color": "textures/p.png", "normal": "textures/n.png"},
+                  "tile_size_m": [1.2, 0.6], "projection": "BOX"}, TOOLS_BY_NAME["blender_pbr_material"]["inputSchema"])
+        validate({"material": "P", "maps": {"roughness": "r.png"}, "tile_size_m": 2},
+                 TOOLS_BY_NAME["blender_pbr_material"]["inputSchema"])
+        for bad in ({"material": "P", "maps": {"diffuse": "x.png"}}, {"material": "P", "maps": {}, "tile_size_m": [1]},
+                    {"maps": {"base_color": "x.png"}}):
+            with self.assertRaises(SchemaError, msg=str(bad)):
+                validate(bad, TOOLS_BY_NAME["blender_pbr_material"]["inputSchema"])
+        validate({"image": "art/a.png", "height": 0.7, "frame": {"width": 0.04, "color": "#2B1D14"}},
+                 TOOLS_BY_NAME["blender_image_plane"]["inputSchema"])
+        with self.assertRaises(SchemaError):
+            validate({"image": "a.png", "frame": {"bogus": 1}}, TOOLS_BY_NAME["blender_image_plane"]["inputSchema"])
+        room = TOOLS_BY_NAME["blender_create_room"]["inputSchema"]
+        validate({"size": [5, 4, 2.8], "openings": [{"wall": "north", "kind": "window", "width": 1.2}]}, room)
+        with self.assertRaises(SchemaError):
+            validate({"openings": [{"wall": "up"}]}, room)
+        with self.assertRaises(SchemaError):
+            validate({"openings": [{"kind": "door"}]}, room)
+        validate({"preset": "interior", "inside": "Salon", "windows": ["Salon_Window_1"]},
+                 TOOLS_BY_NAME["blender_lighting_preset"]["inputSchema"])
+        validate({"inside": "Salon", "eye_height": 1.4}, TOOLS_BY_NAME["blender_setup_camera"]["inputSchema"])
+        validate({"objects": ["A"], "method": "world_box", "tile_size_m": 0.5},
+                 TOOLS_BY_NAME["blender_uv_unwrap"]["inputSchema"])
+        for topic in ("interior", "textures"):
+            self.assertIn(topic, TOOLS_BY_NAME["blender_guide"]["inputSchema"]["properties"]["topic"]["enum"])
+            import guide
+            self.assertTrue(guide.get_guide(topic))
+
+    def test_batch_timeout_uses_step_timeouts(self):
+        seen = {}
+
+        class Fake:
+            def call(self, cmd, params=None, timeout=60.0):
+                seen["timeout"] = timeout
+                return {"ok": True}
+        srv = McpServer(client=Fake(), out_stream=io.BytesIO())
+        srv.tool_call(1, {"name": "blender_batch", "arguments": {"commands": [
+            {"tool": "render", "args": {"timeout_seconds": 3000}}, {"tool": "status"}]}})
+        self.assertGreaterEqual(seen["timeout"], 3010.0)
+
+    def test_oda_kur_prompt(self):
+        import prompts
+        msg = prompts.get_prompt("oda_kur", {"aciklama": "salon", "asset_klasoru": "assets"})
+        text = msg["messages"][0]["content"]["text"]
+        self.assertIn("salon", text)
+        self.assertIn("blender_create_room", text)
 
     def _server_with_fake(self, result=None, delay=0.0):
         import time as _t

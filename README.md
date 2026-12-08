@@ -6,7 +6,7 @@ This project was created with support from AI tools during design, coding, secur
 
 ## Why This Exists
 
-Giving an AI assistant access to Blender makes 3D modeling much faster, but running raw code or unrestricted file operations carries real risks. Blender Secure MCP puts strict boundaries around every command while still giving the assistant 42 focused tools covering geometry, materials, node graphs, cameras, lighting, rendering, and automated scene checks.
+Giving an AI assistant access to Blender makes 3D modeling much faster, but running raw code or unrestricted file operations carries real risks. Blender Secure MCP puts strict boundaries around every command while still giving the assistant 45 focused tools covering geometry, materials, image textures, node graphs, interiors, cameras, lighting, rendering, and automated scene checks.
 
 ## Security Model
 
@@ -20,7 +20,8 @@ Giving an AI assistant access to Blender makes 3D modeling much faster, but runn
 2. **Spatial placement and auditing**: Arrange objects relative to one another, drop objects onto surfaces, measure exact world space bounding box gaps, and run automated scene audits that catch missing lights, empty camera framing, floating geometry, flipped normals, or unapplied scales.
 3. **Materials and node graphs**: Apply over 35 calibrated physical and procedural materials including metals, glass, wood, marble, concrete, brick, and fabric, or search, inspect, and wire shader, world, and geometry node trees directly.
 4. **Cameras, lighting, and rendering**: Place orbiting or target framed cameras, apply lighting rigs (`three_point`, `studio`, `outdoor`, `dramatic`, `night`), inspect viewport screenshots from multiple angles, and trigger final renders.
-5. **Batch execution**: Chain multiple tool calls in a single request to cut down round trips and optionally return a viewport preview right after completion.
+5. **Interiors and image assets**: Build a room shell with thick walls, door and window openings, and a ceiling in one call (`blender_create_room`). Turn generated or downloaded images into full PBR materials with correct color spaces and real world tiling (`blender_pbr_material`, `blender_uv_unwrap` with `world_box`), or hang them as framed paintings, posters, and screens (`blender_image_plane`). Place cameras inside the room (`blender_setup_camera` with `inside`) and light it from within (`blender_lighting_preset` with `interior`: ceiling, window, sun, and lamp lights).
+6. **Batch execution**: Chain multiple tool calls in a single request to cut down round trips and optionally return a viewport preview right after completion.
 
 ## Example: A 100-Floor Skyscraper City
 
@@ -74,12 +75,12 @@ Run the offline security, path jail, sandbox, and MCP protocol test suite with z
 python tests/test_security_and_protocol.py
 ```
 
-If you have Blender installed locally and want to test the full end to end bridge pipeline, you can run `tests/test_blender_e2e.py`, `tests/test_blender_e2e_v2.py`, and `tests/test_blender_e2e_v3.py`.
+If you have Blender installed locally and want to test the full end to end bridge pipeline, you can run `tests/test_blender_e2e.py`, `tests/test_blender_e2e_v2.py`, `tests/test_blender_e2e_v3.py`, and `tests/test_blender_e2e_v4.py`.
 
 ## Project Layout
 
 1. `server/blender_mcp_server.py`: Stdio MCP server exposing all tools and prompts.
-2. `server/tool_schemas.py`: Input schemas and metadata for the 42 Blender tools.
+2. `server/tool_schemas.py`: Input schemas and metadata for the 45 Blender tools.
 3. `server/bridge_client.py`: Authenticated TCP client for communicating with Blender.
 4. `server/blender_launcher.py`: Cross platform Blender executable lookup and launcher.
 5. `server/wire.py`: Shared framing and HMAC authentication layer.

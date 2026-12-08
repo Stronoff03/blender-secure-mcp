@@ -12,7 +12,7 @@ for the Secure Blender MCP server, with a 3D Viewport N-panel ('MCP' tab) to:
 bl_info = {
     "name": "Secure MCP Bridge",
     "author": "Antigravity Secure MCP + Claude",
-    "version": (3, 0, 0),
+    "version": (3, 1, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar (N) > MCP",
     "description": "Karşılıklı HMAC-SHA256 kimlik doğrulamalı, çalışma klasörü korumalı güvenli MCP köprüsü",

@@ -62,7 +62,7 @@ def suite(c, errors):
         step = "reset + status"
         call(c, "clear_scene", {"keep_cameras_and_lights": False})
         st = call(c, "status")
-        assert st["addon_version"] == "3.0.0", st
+        assert st["addon_version"] == "3.1.0", st
 
         step = "audit on empty-ish scene"
         call(c, "create_object", {"kind": "plane", "name": "Zemin", "size": 20})

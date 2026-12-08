@@ -56,7 +56,8 @@ MATERYAL
   action='search_nodes', soketler için 'describe_nodes'. Çok kullanılanlar: ShaderNodeTexNoise, ShaderNodeTexVoronoi,
   ShaderNodeTexWave, ShaderNodeTexBrick, ShaderNodeValToRGB (ColorRamp), ShaderNodeBump, ShaderNodeMix, ShaderNodeMapping,
   ShaderNodeTexCoord. build sonucunda 'invalid_links' dönerse düzelt.
-- Görüntü dokusu: dosya çalışma klasöründe olmalı (set_material image_texture) ve nesnede UV olmalı (blender_uv_unwrap).
+- Görüntü dokusu: tek görsel için set_material image_texture; çoklu harita (roughness/normal...) ve gerçek ölçekli tekrar
+  için blender_pbr_material (ayrıntı: topic='textures'). Nesnede UV olmalı (blender_uv_unwrap method='world_box').
 - Işıyan yüzey (ekran, lamba, neon): preset 'emissive'/'neon' + strength.""",
 
     "lighting": """\
@@ -69,7 +70,8 @@ IŞIK
 - Elle ışık (create_object kind='light'): AREA yumuşak gölge verir (light_size büyük = daha yumuşak). Ölçülmüş güç kuralı:
   ana (key) AREA ışık için doğru pozlama ≈ 10 × mesafe² W (1 m -> 10 W, 3 m -> 90 W, 10 m -> 1000 W); dolgu ışığı bunun
   ~1/3'ü. SUN gücü W/m²'dir: 3 = açık güneş, 1 = bulutlu. Blender'ın 1000 W gibi büyük değerleri yakın mesafede patlar.
-- İç mekan: pencere yerine büyük AREA ışık + düşük güçlü dünya (set_world color strength 0.2-0.5).
+- İç mekan: blender_lighting_preset preset='interior' inside=<oda> (tavan, pencere, güneş ve lamba ışıklarını odanın İÇİNE
+  koyar; ayrıntı: topic='interior'). Diğer hazırlar nesnenin etrafına yerleşir ve odada duvarların dışında kalır.
 - Dünya: set_world mode='sky' (dış mekan; güneşi içerir), 'color' (stüdyo), 'hdri' (çalışma klasöründe .hdr/.exr varsa en
   gerçekçisi). strength 1.0 her modda doğru pozlanmış ortam ışığıdır; beyaz dünya + strength 1 tek başına nesneyi düzgün aydınlatır.
 - Hiç ışık yoksa ve dünya siyahsa render simsiyah çıkar: blender_scene_audit bunu 'no_light' olarak bildirir.""",
@@ -84,7 +86,8 @@ KAMERA VE KOMPOZİSYON
 - Alan derinliği: dof_object + fstop (1.8-4 belirgin bulanıklık; küçük nesnelerde etkili).
 - Kontrol: blender_scene_audit 'framing.frame_fill_pct' (%15-70 iyi) ve 'cropped'/'out_of_frame' uyarıları;
   blender_viewport_screenshot view='camera'.
-- Kamerayı nesneye kilitlemek için blender_constraint TRACK_TO (animasyonda hedefi takip eder).""",
+- Kamerayı nesneye kilitlemek için blender_constraint TRACK_TO (animasyonda hedefi takip eder).
+- İç mekân: setup_camera inside=<oda> (+ orbit_azimuth, eye_height); orbit/frame_objects kamerayı duvarın arkasına koyar.""",
 
     "rendering": """\
 RENDER
@@ -124,6 +127,44 @@ Monitör 24" 0.54 x 0.32 | laptop 0.32 x 0.22 x 0.018 | telefon 0.072 x 0.15 x 0
 Araba 4.5 x 1.8 x 1.45, tekerlek çapı 0.65 | bisiklet 1.75 x 1.05 | sokak lambası 6-8 | yetişkin ağaç 6-15 | çalı 0.5-1.5
 Merdiven basamağı: yükseklik (rise) 0.17-0.18, derinlik (run) 0.27-0.30 | korkuluk 0.9-1.0
 Kural: bevel/yuvarlatma nesne boyutunun ~%1-3'ü; küçük objeler (bardak) için 0.001-0.003, mobilya için 0.005-0.02.""",
+
+    "interior": """\
+İÇ MEKÂN / ODA
+1. Kabuk: blender_create_room {"name": "Salon", "size": [5, 4, 2.8], "openings": [{"wall": "north", "kind": "window",
+   "width": 1.6, "height": 1.4, "offset": 0.5}, {"wall": "east", "kind": "door", "offset": -1.0}]}.
+   size İÇ ölçüdür; iç zemin z=0. Dönen 'openings' marker adlarını ve 'interior_bbox' değerini sakla.
+2. Mobilya: gerçek ölçüler (topic='dimensions'). Zemine oturtmak için blender_arrange mode='drop'; duvara yaslamak için
+   relation='in_front_of'/'behind' + target=<duvar> + align='keep'. Parçaları ana parçaya parent et (duplicate_object
+   çocukları da kopyalar). Pencere boşluğuna cam: create_object cube + material_preset 'glass', ölçü = marker boyutu.
+3. Kamera: blender_setup_camera {"inside": "Salon", "orbit_azimuth": 30, "eye_height": 1.5}. azimuth hangi duvarın
+   önünden bakılacağını seçer (0 = güney/-Y duvarı). lens verilmezse odayı sığdıran 14-35 mm seçilir. orbit/frame_objects
+   iç mekânda KULLANMA (kamera duvarın arkasına düşer).
+4. Işık: kamerayı kurduktan sonra blender_lighting_preset {"preset": "interior", "inside": "Salon",
+   "windows": ["Salon_Window_1"], "practicals": ["Lambader"], "sun_elevation": 25}. Akşamüstü: sun_elevation 10-20,
+   gece: windows verme + practicals + intensity 0.6. Diğer hazırlar (three_point, studio...) iç mekânda duvar dışında kalır;
+   scene_audit bunu 'light_outside_room' olarak bildirir.
+5. Render: iç mekân için engine='CYCLES' (pencere portalı, yumuşak sekme ışığı), denoise açık, quality='preview' ile dene.
+   Karanlıksa önce render_settings exposure +1, sonra lighting_preset intensity.
+6. Lamba gövdesi parlasın istiyorsan abajura material_preset 'emissive' + strength 2-5 (ışığı practicals verir).""",
+
+    "textures": """\
+GÖRÜNTÜ DOKULARI (üretilmiş / indirilmiş görseller)
+- Dosyalar MCP çalışma klasöründe olmalı (blender_list_workspace). Örn. textures/parke_albedo.png.
+- Tekrar eden yüzey (zemin, duvar, kumaş, halı deseni):
+  1. blender_uv_unwrap {"objects": [...], "method": "world_box"}: 1 UV birimi = 1 m, nesne ölçeğinden bağımsız.
+  2. blender_pbr_material {"material": "Parke", "maps": {"base_color": "textures/parke.png", "roughness": "...",
+     "normal": "..."}, "tile_size_m": 1.2, "objects": ["Salon_Floor"]}. tile_size_m = görselin kapsadığı gerçek alan.
+  UV istemiyorsan projection='BOX' (ölçek uygulanmış olmalı: object_operation apply_transforms).
+- Renk uzayı otomatik: base_color/emission sRGB, roughness/metallic/normal/height/ao/alpha Non-Color.
+  node_graph ile elle kurarken properties {"image": "textures/x.png", "colorspace": "Non-Color"}.
+- Tek renk görseli varsa (normal haritası yok): height olarak da verip height_strength 0.1-0.3 ile hafif kabartma ekle.
+- Seamless olmayan doku dikiş gösterir: tile_size_m'i büyüt veya görseli yeniden üret.
+- Tablo/poster/fotoğraf: blender_image_plane {"image": "art/tablo1.png", "height": 0.7, "frame": {"width": 0.04,
+  "preset": "wood", "color": "#2B1D14"}} -> arrange relation='in_front_of' target=<duvar> gap=0.005, align='keep' ile
+  duvara as; yüksekliği offset/location ile ayarla (göz hizası merkez ~1.5 m).
+- TV/monitör ekranı ve pencere dışı manzara: image_plane mode='emissive' strength 1-3; manzarayı pencerenin 0.5-1 m
+  dışına, pencereye bakacak şekilde (rotation) yerleştir.
+- Kitap sırtı, etiket gibi küçük baskılar: image_plane (küçük height) veya pbr_material + UV.""",
 
     "troubleshooting": """\
 SORUN GİDERME

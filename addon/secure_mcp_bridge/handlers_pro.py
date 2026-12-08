@@ -98,18 +98,32 @@ def _surface_z_on(target, x, y, deps):
 def _surface_below(scene, deps, obj, x, y, z, ignore=()):
     """First surface of ANOTHER object straight below (x, y, z). Returns (height, object) or (None, None).
     Hits on the object's own hierarchy (and on 'ignore' names) are skipped, so the ray may start inside the object."""
+    # Cast against every OTHER object separately: a scene-wide ray that restarts below the object's own
+    # bottom face skipped a surface lying exactly in that plane, so objects resting perfectly on the floor
+    # were reported as floating (the hit was the floor's underside).
     own = {obj.name} | {c.name for c in obj.children_recursive} | set(ignore)
-    origin = Vector((x, y, z))
-    down = Vector((0.0, 0.0, -1.0))
-    for _ in range(64):
-        hit = scene.ray_cast(deps, origin, down)
-        if not hit[0]:
-            return None, None
-        if hit[4] is not None and hit[4].name in own:
-            origin = Vector((x, y, hit[1].z - 1e-5))
+    best_z, best_obj = None, None
+    for o in scene.objects:
+        if o.name in own or o.type not in GEOM_TYPES or not o.visible_get():
             continue
-        return hit[1].z, hit[4]
-    return None, None
+        mn, mx = _aabb(o, False)
+        if not (mn.x - 1e-6 <= x <= mx.x + 1e-6 and mn.y - 1e-6 <= y <= mx.y + 1e-6) or mn.z > z:
+            continue
+        if best_z is not None and mx.z <= best_z:
+            continue
+        ev = o.evaluated_get(deps)
+        try:
+            inv = ev.matrix_world.inverted_safe()
+            origin = inv @ Vector((x, y, z))
+            direction = (inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
+            ok, loc, _nor, _idx = ev.ray_cast(origin, direction)
+        except RuntimeError:
+            continue
+        if ok:
+            hz = (ev.matrix_world @ loc).z
+            if hz <= z + 1e-6 and (best_z is None or hz > best_z):
+                best_z, best_obj = hz, o
+    return best_z, best_obj
 
 
 def _obj_report(o):
@@ -621,6 +635,10 @@ def cmd_scene_audit(params, ctx):
         overlaps.sort(reverse=True)
         add("info", "overlap", "Sınır kutuları büyük oranda iç içe olan nesneler (istenmeyen çakışma olabilir).",
             [t for _, t in overlaps[:8]], "blender_measure ile kontrol edin; blender_arrange mode='relative' ile ayırın")
+
+    # ---- interiors ---------------------------------------------------------
+    from . import handlers_interior
+    handlers_interior.audit_interior(scene, cam, add)
 
     # ---- render settings ---------------------------------------------------
     rnd = scene.render
