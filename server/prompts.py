@@ -31,6 +31,39 @@ PROMPTS = [
         ),
     },
     {
+        "name": "oda_kur",
+        "title": "İç mekân / oda kur",
+        "description": "Açıklamadan mobilyalı, dokulu ve ışıklandırılmış bir oda kurar; çalışma klasöründeki üretilmiş "
+                       "görselleri (doku, tablo, poster) kullanır ve render alır.",
+        "arguments": [
+            {"name": "aciklama", "description": "Oda tarifi (örn. 'akşamüstü ışığı alan İskandinav salon, 5x4 m')", "required": True},
+            {"name": "stil", "description": "modern, rustik, endüstriyel ... (isteğe bağlı)", "required": False},
+            {"name": "asset_klasoru", "description": "Çalışma klasöründe görsellerin bulunduğu alt klasör (örn. 'assets')",
+             "required": False},
+        ],
+        "template": (
+            "Blender'da şu odayı kur: {aciklama}\nStil: {stil}\nGörsel klasörü: {asset_klasoru}\n\n"
+            "1. blender_status (bağlanamazsan blender_launch). Önce blender_guide topic='interior', 'textures' ve 'dimensions' oku.\n"
+            "2. blender_list_workspace ile görsel klasöründeki dosyaları listele; hangisinin zemin/duvar/kumaş dokusu, "
+            "hangisinin tablo/poster/manzara olduğunu adlarından ve boyutlarından çıkar.\n"
+            "3. blender_get_scene_info; sahne doluysa temizlemeden önce bana sor.\n"
+            "4. blender_create_room ile kabuğu kur (pencere ve kapı boşluklarıyla; doğramalar otomatik takılır); dönen "
+            "marker adlarını sakla.\n"
+            "5. Mobilyayı gerçek ölçülerle ve önü -Y olacak şekilde modelle (create_shape rounded_box/lathe, create_object, "
+            "edit_mesh); parçaları ana parçaya parent et. Zemine blender_arrange mode='drop'; duvara dayalı her şeyi "
+            "blender_place_on_wall ile yerleştir. blender_batch + screenshot_after kullan.\n"
+            "6. Dokular: tekrar eden yüzeylerde blender_pbr_material (gerçekçi tile_size_m, seamless=true, anti_tile=true; "
+            "yalnızca renk görseli varsa derive={{'roughness': true, 'bump': 0.3}}); tablo/poster için blender_image_plane "
+            "(frame ile) + blender_place_on_wall center_height=1.5; pencere dışı manzarayı image_plane mode='emissive' "
+            "ile pencerenin dışına koy. Görsel olmayan yüzeylerde blender_material_preset.\n"
+            "7. Kamera: blender_setup_camera inside=<oda> (orbit_azimuth ile en iyi köşe). Işık: blender_lighting_preset "
+            "preset='interior' inside=<oda> windows=[pencere marker'ları] practicals=[lambalar].\n"
+            "8. blender_scene_audit; error/warning'leri 'fix' alanındaki araçla düzelt.\n"
+            "9. render_settings engine='CYCLES' quality='preview' + blender_render; analysis.verdict 'ok' değilse hint'i uygula. "
+            "Sonra quality='final', blender_save_file. Render'ı ve kullandığın görsellerin listesini bana göster."
+        ),
+    },
+    {
         "name": "urun_cekimi",
         "title": "Ürün çekimi (product shot)",
         "description": "Sahnedeki bir nesne için stüdyo ürün çekimi kurar ve render alır.",

@@ -98,18 +98,52 @@ def _surface_z_on(target, x, y, deps):
 def _surface_below(scene, deps, obj, x, y, z, ignore=()):
     """First surface of ANOTHER object straight below (x, y, z). Returns (height, object) or (None, None).
     Hits on the object's own hierarchy (and on 'ignore' names) are skipped, so the ray may start inside the object."""
+    # Cast against every OTHER object separately: a scene-wide ray that restarts below the object's own
+    # bottom face skipped a surface lying exactly in that plane, so objects resting perfectly on the floor
+    # were reported as floating (the hit was the floor's underside).
     own = {obj.name} | {c.name for c in obj.children_recursive} | set(ignore)
-    origin = Vector((x, y, z))
-    down = Vector((0.0, 0.0, -1.0))
-    for _ in range(64):
-        hit = scene.ray_cast(deps, origin, down)
-        if not hit[0]:
-            return None, None
-        if hit[4] is not None and hit[4].name in own:
-            origin = Vector((x, y, hit[1].z - 1e-5))
+    best_z, best_obj = None, None
+    for o in scene.objects:
+        if o.name in own or o.type not in GEOM_TYPES or not o.visible_get():
             continue
-        return hit[1].z, hit[4]
-    return None, None
+        mn, mx = _aabb(o, False)
+        if not (mn.x - 1e-6 <= x <= mx.x + 1e-6 and mn.y - 1e-6 <= y <= mx.y + 1e-6) or mn.z > z:
+            continue
+        if best_z is not None and mx.z <= best_z:
+            continue
+        ev = o.evaluated_get(deps)
+        try:
+            inv = ev.matrix_world.inverted_safe()
+            origin = inv @ Vector((x, y, z))
+            direction = (inv.to_3x3() @ Vector((0.0, 0.0, -1.0))).normalized()
+            ok, loc, _nor, _idx = ev.ray_cast(origin, direction)
+        except RuntimeError:
+            continue
+        if ok:
+            hz = (ev.matrix_world @ loc).z
+            if hz <= z + 1e-6 and (best_z is None or hz > best_z):
+                best_z, best_obj = hz, o
+    return best_z, best_obj
+
+
+def _wall_mounted(scene, obj, mn, mx, max_thickness=0.15, max_gap=0.03):
+    """True when a THIN object (picture, mirror, TV, shelf, wall lamp) sits flush against the side of
+    another object (a wall), so hanging above the floor is intended, not 'floating'."""
+    own = {obj.name} | {c.name for c in obj.children_recursive}
+    for k in (0, 1):
+        if mx[k] - mn[k] > max_thickness:
+            continue
+        other = 1 - k
+        for b in scene.objects:
+            if b.name in own or b.type not in GEOM_TYPES or not b.visible_get():
+                continue
+            bmn, bmx = _aabb(b, False)
+            if bmn.z >= mx.z or bmx.z <= mn.z or bmn[other] >= mx[other] or bmx[other] <= mn[other]:
+                continue
+            gap = max(bmn[k] - mx[k], mn[k] - bmx[k])
+            if -max_gap <= gap <= max_gap:
+                return True
+    return False
 
 
 def _obj_report(o):
@@ -594,6 +628,8 @@ def cmd_scene_audit(params, ctx):
                 continue
             gap_z = mn.z - surf
             if gap_z > max(0.01, 0.02 * height):
+                if _wall_mounted(scene, o, mn, mx):
+                    continue
                 floating.append("%s (%.3f yukarıda, altında '%s')" % (o.name, gap_z, below.name))
             elif -gap_z > max(0.02, 0.05 * height):
                 sunk.append("%s (%.3f, '%s' içine)" % (o.name, -gap_z, below.name))
@@ -621,6 +657,10 @@ def cmd_scene_audit(params, ctx):
         overlaps.sort(reverse=True)
         add("info", "overlap", "Sınır kutuları büyük oranda iç içe olan nesneler (istenmeyen çakışma olabilir).",
             [t for _, t in overlaps[:8]], "blender_measure ile kontrol edin; blender_arrange mode='relative' ile ayırın")
+
+    # ---- interiors ---------------------------------------------------------
+    from . import handlers_interior
+    handlers_interior.audit_interior(scene, cam, add)
 
     # ---- render settings ---------------------------------------------------
     rnd = scene.render

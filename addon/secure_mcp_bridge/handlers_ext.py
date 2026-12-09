@@ -17,6 +17,7 @@ never touch the file system, standard library + bpy/bmesh/mathutils only.
 import bisect
 import math
 import random
+import traceback
 
 import bmesh
 import bpy
@@ -305,7 +306,10 @@ def cmd_edit_mesh(params, ctx):
 # node_graph
 # --------------------------------------------------------------------------
 
-_BLOCKED_NODE_SUBSTRINGS = ("script", "import", "file", "python", "cache", "volume")
+# File/script backed node types. Shader volume nodes (Principled Volume, Volume Scatter ...) are
+# harmless and needed for light shafts; VDB file import is already caught by "import".
+_BLOCKED_NODE_SUBSTRINGS = ("script", "import", "file", "python", "cache")
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".exr", ".hdr", ".bmp")
 _KEEP_TYPES = {"OUTPUT_MATERIAL", "OUTPUT_WORLD", "GROUP_INPUT", "GROUP_OUTPUT", "OUTPUT_LIGHT"}
 
 
@@ -617,14 +621,26 @@ def cmd_node_graph(params, ctx):
         if "location" in spec:
             node.location = (float(spec["location"][0]), float(spec["location"][1]))
             placed.append(node)
-        for k, v in (spec.get("properties") or {}).items():
-            if k in ("node_tree",) and isinstance(v, str):
+        props = dict(spec.get("properties") or {})
+        colorspace = props.pop("colorspace", None)
+        for k, v in props.items():
+            if k == "image" and isinstance(v, str) and v.lower().endswith(_IMAGE_EXTS):
+                # a workspace image path: load it (jail-checked) instead of requiring a loaded image name
+                from . import handlers_interior
+                img, _rel = handlers_interior.load_image(v, ctx, non_color=(colorspace == "Non-Color"))
+                node.image = img
+            elif k in ("node_tree",) and isinstance(v, str):
                 ng = bpy.data.node_groups.get(v)
                 if ng is None:
                     raise HandlerError("Node grubu bulunamadı: '%s'" % v)
                 node.node_tree = ng
             else:
                 H._assign_rna_prop(node, k, v)
+        if colorspace and getattr(node, "image", None) is not None:
+            try:
+                node.image.colorspace_settings.name = colorspace
+            except TypeError as exc:
+                raise HandlerError("Geçersiz colorspace '%s': %s" % (colorspace, exc))
         for k, v in (spec.get("inputs") or {}).items():
             key = int(k) if isinstance(k, str) and k.isdigit() else k
             _set_socket_value(_find_socket(node.inputs, key, node, "giriş"), v, node)
@@ -823,6 +839,19 @@ def cmd_lighting_preset(params, ctx):
         for o in list(scene.objects):
             if o.type == "LIGHT":
                 bpy.data.objects.remove(o, do_unlink=True)
+
+    if preset == "interior":
+        # Lights go INSIDE the room (the other presets orbit the subject and would end up behind the walls).
+        from . import handlers_interior
+        made, world_params, info = handlers_interior.interior_lighting(params, ctx, col, mult)
+        if params.get("set_world", True):
+            H.cmd_set_world(world_params, ctx)
+        bpy.context.view_layer.update()
+        out = {"preset": preset, "lights": [{"name": o.name, "type": o.data.type, "energy": round(o.data.energy, 2),
+                                             "location": H._round_vec(o.location, 3)} for o in made],
+               "world": world_params["mode"] if params.get("set_world", True) else None}
+        out.update({k: v for k, v in info.items() if v is not None})
+        return out
 
     if scene.camera is not None:
         c = scene.camera.matrix_world.to_translation() - center
@@ -1047,15 +1076,17 @@ def cmd_scatter(params, ctx):
         points.append((p, n))
 
     offset_z = float(params.get("offset_z", 0.0))
+    with_children = bool(params.get("include_children", True))
     created = []
     for i, (p, n) in enumerate(points):
-        o = src.copy()
-        if not linked and src.data is not None:
-            o.data = src.data.copy()
+        o, kids = H._copy_hierarchy(src, linked, with_children)
+        for c in [o] + kids:
+            for uc in list(c.users_collection):
+                uc.objects.unlink(c)
+            col.objects.link(c)
         o.animation_data_clear()
         o.parent = None
         o.name = "%s_sc%03d" % (src.name, i + 1)
-        col.objects.link(o)
         s = rng.uniform(smin, smax)
         o.scale = src.scale * s
         spin = mathutils.Euler((math.radians(rng.uniform(-rot_rand.x, rot_rand.x) * 0.5),
@@ -1068,8 +1099,9 @@ def cmd_scatter(params, ctx):
         o.location = p + (n if align else mathutils.Vector((0, 0, 1))) * offset_z
         created.append(o)
     if params.get("hide_source"):
-        src.hide_viewport = True
-        src.hide_render = True
+        for s in [src] + (list(src.children_recursive) if with_children else []):
+            s.hide_viewport = True
+            s.hide_render = True
     bpy.context.view_layer.update()
     return {"source": src.name, "collection": col.name, "created": len(created), "requested": count,
             "note": None if len(created) == count else "min_distance/max_slope nedeniyle daha az nokta yerleşti."}
@@ -1079,7 +1111,9 @@ def cmd_scatter(params, ctx):
 # uv_unwrap
 # --------------------------------------------------------------------------
 
-def _box_project(objs, cube_size=1.0):
+def _box_project(objs, cube_size=1.0, world=False, tile=1.0):
+    """Box (cube) UV projection. world=True projects WORLD coordinates so 1 UV unit = 'tile' metres on
+    every object regardless of its scale/rotation: image textures tile at real-world size."""
     for o in objs:
         if o.type != "MESH":
             continue
@@ -1089,18 +1123,27 @@ def _box_project(objs, cube_size=1.0):
             bm.from_mesh(me)
             uv = bm.loops.layers.uv.active or bm.loops.layers.uv.new("UVMap")
             s = 1.0 / max(cube_size, 1e-6)
+            mw = o.matrix_world
+            nmat = mw.to_3x3().inverted_safe().transposed()
+            ws = 1.0 / max(tile, 1e-6)
             for f in bm.faces:
-                n = f.normal
+                n = (nmat @ f.normal) if world else f.normal
                 ax = max(range(3), key=lambda i: abs(n[i]))
                 for loop in f.loops:
-                    co = loop.vert.co
+                    co = (mw @ loop.vert.co) if world else loop.vert.co
                     if ax == 0:
                         u, v = co.y, co.z
                     elif ax == 1:
                         u, v = co.x, co.z
                     else:
                         u, v = co.x, co.y
-                    loop[uv].uv = (u * s * 0.5 + 0.5, v * s * 0.5 + 0.5)
+                    if world:
+                        # mirror on the negative-facing side so text/patterns are not reversed
+                        if (ax == 0 and n[0] < 0) or (ax == 1 and n[1] > 0):
+                            u = -u
+                        loop[uv].uv = (u * ws, v * ws)
+                    else:
+                        loop[uv].uv = (u * s * 0.5 + 0.5, v * s * 0.5 + 0.5)
             bm.to_mesh(me)
             me.update()
         finally:
@@ -1150,6 +1193,10 @@ def cmd_uv_unwrap(params, ctx):
     used = method
     if method == "cube_project":
         _box_project(objs, float(params.get("cube_size", 1.0)))
+    elif method == "world_box":
+        tile = float(params.get("tile_size_m", 1.0))
+        _box_project(objs, world=True, tile=tile)
+        used = "world_box (1 UV birimi = %g m)" % tile
     else:
         try:
             _uv_ops(objs, method, params)
@@ -1215,9 +1262,15 @@ def cmd_batch(params, ctx):
                 entry = {"index": i, "tool": cmd, "ok": False, "error": str(exc)}
                 if getattr(exc, "details", None):
                     entry["details"] = exc.details
+            except Exception as exc:  # noqa: BLE001 - keep the results of the steps already applied
+                tb = traceback.format_exc().strip().splitlines()
+                entry = {"index": i, "tool": cmd, "ok": False, "error": "Beklenmeyen hata: %s" % exc,
+                         "details": "\n".join(tb[-6:])}
         results.append(entry)
         if not entry["ok"] and stop:
             break
+    if H._PENDING_UNDO:
+        H._push_undo("batch (%d adım)" % len(results))  # the whole batch is ONE undo step
     out = {"completed": ok_count, "total": len(commands), "results": results}
     failed = bool(results) and not results[-1]["ok"]
     if failed and stop and len(results) < len(commands):

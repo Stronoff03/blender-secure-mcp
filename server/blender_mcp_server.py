@@ -33,7 +33,7 @@ from schema_check import SchemaError, validate  # noqa: E402
 from tool_schemas import LOCAL_TOOLS, TOOLS_BY_NAME, public_tool_list  # noqa: E402
 
 SERVER_NAME = "blender-secure-mcp"
-SERVER_VERSION = "3.0.0"
+SERVER_VERSION = "3.2.0"
 SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 MAX_LINE_BYTES = 32 * 1024 * 1024
 BATCH_FORBIDDEN = {"blender_batch", "blender_launch", "blender_guide"}
@@ -45,12 +45,15 @@ INSTRUCTIONS = (
     "DENETLE -> GÖR. Ayrıntı ve örnekler: blender_guide topic='workflow' (diğer konular: modeling, materials, lighting, "
     "camera, rendering, geometry_nodes, dimensions, troubleshooting).\n"
     "KUR: create_object (primitifler), create_shape (lathe/prism/rounded_box/tube/capsule/stairs), create_mesh (özel), "
-    "edit_mesh, boolean, manage_modifier, duplicate_object, scatter. Çok adımlı işleri blender_batch ile TEK çağrıda yap; "
-    "screenshot_after ile sonucu aynı çağrıda gör.\n"
-    "YERLEŞTİR: koordinat hesaplamak yerine blender_arrange (on_top_of, drop, grid, circle, align); doğrulama için "
-    "blender_measure.\n"
-    "GÖRÜNÜM: blender_material_preset (hazır kaliteli materyaller) veya set_material / node_graph; lighting_preset; "
-    "setup_camera (orbit_azimuth + orbit_elevation + frame_objects).\n"
+    "edit_mesh, boolean, manage_modifier, duplicate_object, scatter; oda kabuğu için create_room. Çok adımlı işleri "
+    "blender_batch ile TEK çağrıda yap; screenshot_after ile sonucu aynı çağrıda gör.\n"
+    "YERLEŞTİR: koordinat hesaplamak yerine blender_arrange (on_top_of, drop, grid, circle, align); duvara dayalı/asılı "
+    "her şey için place_on_wall; doğrulama için blender_measure.\n"
+    "GÖRÜNÜM: blender_material_preset (hazır kaliteli materyaller) veya set_material / node_graph; görüntü dosyalarından "
+    "doku: pbr_material (+ uv_unwrap method='world_box'; tek renk görselinden derive, dikiş için seamless, tekrar için "
+    "anti_tile), tablo/poster/ekran: image_plane; lighting_preset; "
+    "setup_camera (orbit_azimuth + orbit_elevation + frame_objects). İÇ MEKÂN: setup_camera inside=<oda> ve "
+    "lighting_preset preset='interior' (blender_guide topic='interior').\n"
     "DENETLE ve GÖR: iş bitmeden önce blender_scene_audit çağır ve error/warning'leri 'fix' alanındaki araçla düzelt; "
     "blender_viewport_screenshot (views ile çok açı) veya blender_render (analysis.verdict) ile sonucu doğrula.\n"
     "Parametre TAHMİN ETME: node_graph action='search_nodes'/'describe_nodes', manage_modifier/constraint "
@@ -247,7 +250,10 @@ class McpServer:
             if key in args:
                 timeout = float(args[key]) + 10.0
         if name == "blender_batch":
-            timeout = sum(float(TOOLS_BY_NAME["blender_" + c["tool"]].get("_timeout", 60.0)) for c in args["commands"])
+            timeout = sum(
+                float(c["args"]["timeout_seconds"]) + 10.0 if "timeout_seconds" in c["args"]
+                else float(TOOLS_BY_NAME["blender_" + c["tool"]].get("_timeout", 60.0))
+                for c in args["commands"])
             timeout = min(max(timeout, 60.0), 7000.0)
         cmd = name[len("blender_"):]
         try:

@@ -12,7 +12,7 @@ for the Secure Blender MCP server, with a 3D Viewport N-panel ('MCP' tab) to:
 bl_info = {
     "name": "Secure MCP Bridge",
     "author": "Antigravity Secure MCP + Claude",
-    "version": (3, 0, 0),
+    "version": (3, 2, 0),
     "blender": (4, 0, 0),
     "location": "View3D > Sidebar (N) > MCP",
     "description": "Karşılıklı HMAC-SHA256 kimlik doğrulamalı, çalışma klasörü korumalı güvenli MCP köprüsü",
@@ -260,7 +260,9 @@ def register():
         default="RESTRICTED",
         update=lambda self, ctx: set_effective_python_mode(self.secure_mcp_python_mode),
     )
-    bpy.app.timers.register(_deferred_autostart, first_interval=0.2)
+    # persistent: Blender drops non-persistent timers when it loads a file, so without it the bridge never
+    # auto-started when Blender was launched with a .blend on the command line (blender_launch filename=...).
+    bpy.app.timers.register(_deferred_autostart, first_interval=0.2, persistent=True)
 
 
 def unregister():

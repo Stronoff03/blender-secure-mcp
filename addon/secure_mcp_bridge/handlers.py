@@ -247,9 +247,28 @@ def _view3d_override():
     yield False
 
 
+# Undo: a handler only MARKS that it is about to change the scene; the bridge pushes ONE undo
+# step AFTER the command has run (see bridge_server.process_pending_once). Pushing before the
+# change recorded the pre-change state, so a single blender_undo reverted two commands.
+_PENDING_UNDO = []
+
+
 def _push_undo(label):
+    _PENDING_UNDO[:] = [label]
+
+
+def reset_undo():
+    del _PENDING_UNDO[:]
+
+
+def flush_undo(label=None):
+    """Record the current (post-change) state as one undo step if the command changed anything."""
+    if not _PENDING_UNDO:
+        return
+    text = label or _PENDING_UNDO[0]
+    del _PENDING_UNDO[:]
     try:
-        bpy.ops.ed.undo_push(message="MCP: " + label)
+        bpy.ops.ed.undo_push(message="MCP: " + text)
     except Exception:
         pass
 
@@ -702,6 +721,23 @@ def cmd_create_object(params, ctx):
     if "look_at" in params:
         bpy.context.view_layer.update()
         _look_at(obj, params["look_at"])
+    if preset_mat is None and "color" in params and kind != "light" and hasattr(obj.data, "materials"):
+        # 'color' on geometry = a simple colored material (reused for the same color).
+        rgba = _parse_color(params["color"], with_alpha=True)
+        # Name by the sRGB hex the user thinks in ('#A03030' -> MCP_Color_A03030), not the linear value.
+        def _to_srgb(c):
+            c = max(0.0, min(1.0, c))
+            return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1.0 / 2.4) - 0.055
+        mat_name = "MCP_Color_%02X%02X%02X" % tuple(int(round(_to_srgb(c) * 255)) for c in rgba[:3])
+        preset_mat = bpy.data.materials.get(mat_name)
+        if preset_mat is None:
+            preset_mat = bpy.data.materials.new(mat_name)
+            preset_mat.use_nodes = True
+            bsdf = next((n for n in preset_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if bsdf is not None:
+                _set_bsdf_input(bsdf, ("Base Color",), rgba)
+                _set_bsdf_input(bsdf, ("Roughness",), 0.5)
+            preset_mat.diffuse_color = rgba
     if preset_mat is not None and hasattr(obj.data, "materials"):
         obj.data.materials.append(preset_mat)
 
@@ -819,12 +855,13 @@ def cmd_duplicate_object(params, ctx):
     scale_factor = float(params.get("scale_factor", 1.0))
     linked = bool(params.get("linked", False))
     base_name = params.get("new_name")
+    with_children = bool(params.get("include_children", True))
 
     created = []
+    child_copies = []
     for i in range(1, count + 1):
-        dup = src.copy()
-        if not linked and src.data is not None:
-            dup.data = src.data.copy()
+        dup, kids = _copy_hierarchy(src, linked, with_children)
+        child_copies.extend(kids)
         if base_name:
             dup.name = base_name if count == 1 else "%s_%02d" % (base_name, i)
         dup.location = src.location + offset * i
@@ -834,12 +871,34 @@ def cmd_duplicate_object(params, ctx):
             src.rotation_euler.z + math.radians(rot_off.z * i),
         ), "XYZ")
         dup.scale = src.scale * (scale_factor ** i)
-        for col in src.users_collection or [bpy.context.scene.collection]:
-            col.objects.link(dup)
         created.append(dup)
 
     _select_only(created, active=created[-1] if created else None)
-    return {"created": [o.name for o in created]}
+    out = {"created": [o.name for o in created]}
+    if child_copies:
+        out["children_copied"] = len(child_copies)
+    return out
+
+
+def _copy_hierarchy(src, linked=False, with_children=True):
+    """Copy an object (and, by default, its whole child hierarchy) into the same collections.
+    Returns (root_copy, [child_copies]). Children keep their offsets relative to the new root."""
+    originals = [src] + (list(src.children_recursive) if with_children else [])
+    mapping = {}
+    for o in originals:
+        c = o.copy()
+        if not linked and o.data is not None:
+            c.data = o.data.copy()
+        for col in o.users_collection or [bpy.context.scene.collection]:
+            col.objects.link(c)
+        mapping[o.name] = c
+    for o in originals[1:]:
+        c = mapping[o.name]
+        if o.parent is not None and o.parent.name in mapping:
+            pinv = c.matrix_parent_inverse.copy()
+            c.parent = mapping[o.parent.name]
+            c.matrix_parent_inverse = pinv
+    return mapping[src.name], [mapping[o.name] for o in originals[1:]]
 
 
 def cmd_clear_scene(params, ctx):
@@ -1286,7 +1345,12 @@ def cmd_set_property(params, ctx):
         _assign_rna_prop(holder, key, val)
         new_val = getattr(holder, key)
     else:
-        holder[key] = val
+        if isinstance(key, str) and (key.startswith("_") or key in _BLOCKED_RNA_PROPS):
+            raise HandlerError("'%s' anahtarı güvenlik nedeniyle değiştirilemez." % key)
+        try:
+            holder[key] = val
+        except (TypeError, ValueError, KeyError, IndexError) as exc:
+            raise HandlerError("'%s' ayarlanamadı: %s" % (params["path"], exc))
         new_val = holder[key]
     return {"path": params["path"], "value": _serialize_rna_value(new_val)}
 
@@ -1294,6 +1358,25 @@ def cmd_set_property(params, ctx):
 # --------------------------------------------------------------------------
 # 5. Animation, Camera, World, Render, Viewport, Collections, Undo, Files
 # --------------------------------------------------------------------------
+
+def _object_fcurves(obj):
+    """F-Curves of an object's action: Blender 4.4+ slotted actions (5.x has no Action.fcurves),
+    falling back to the legacy API."""
+    ad = obj.animation_data
+    act = ad.action if ad else None
+    if act is None:
+        return []
+    slot = getattr(ad, "action_slot", None)
+    if slot is not None:
+        try:
+            from bpy_extras import anim_utils
+            bag = anim_utils.action_get_channelbag_for_slot(act, slot)
+            if bag is not None:
+                return list(bag.fcurves)
+        except (ImportError, AttributeError):
+            pass
+    return list(getattr(act, "fcurves", []) or [])
+
 
 def cmd_animation(params, ctx):
     _push_undo("animation")
@@ -1339,16 +1422,19 @@ def cmd_animation(params, ctx):
             else:
                 holder[last[1]] = v
         obj.keyframe_insert(data_path=data_path, frame=frame, index=index)
+        out = {"object": obj.name, "data_path": data_path, "frame": frame}
         interp = params.get("interpolation")
-        if interp and obj.animation_data and obj.animation_data.action:
-            act = obj.animation_data.action
-            fcurves = getattr(act, "fcurves", [])
-            for fc in fcurves:
+        if interp:
+            changed = 0
+            for fc in _object_fcurves(obj):
                 if fc.data_path == data_path:
                     for kp in fc.keyframe_points:
                         if int(round(kp.co.x)) == frame:
                             kp.interpolation = interp
-        return {"object": obj.name, "data_path": data_path, "frame": frame}
+                            changed += 1
+            if not changed:
+                out["warning"] = "Anahtar kare eklendi ama interpolasyon ayarlanamadı (F-Curve bulunamadı)."
+        return out
 
     if action == "delete_keyframe":
         obj.keyframe_delete(data_path=data_path, frame=frame, index=index)
@@ -1385,7 +1471,12 @@ def cmd_setup_camera(params, ctx):
         cam.ortho_scale = float(params["ortho_scale"])
 
     bpy.context.view_layer.update()
-    if "look_at_object" in params:
+    interior = None
+    if params.get("inside"):
+        # Interior shot: the camera stands INSIDE the room (orbit/frame would put it behind a wall).
+        from . import handlers_interior
+        interior = handlers_interior.setup_interior_camera(obj, cam, params)
+    elif "look_at_object" in params:
         target_obj = _get_object(params["look_at_object"])
         mn, mx = _world_bbox(target_obj)
         _look_at(obj, (mn + mx) * 0.5)
@@ -1394,8 +1485,8 @@ def cmd_setup_camera(params, ctx):
 
     # orbit_azimuth / orbit_elevation: describe the viewpoint as angles around the subject
     # (azimuth 0 = from the front (-Y), 90 = from the right (+X), 180 = from behind).
-    orbit = "orbit_azimuth" in params or "orbit_elevation" in params
-    frame_names = params.get("frame_objects")
+    orbit = interior is None and ("orbit_azimuth" in params or "orbit_elevation" in params)
+    frame_names = params.get("frame_objects") if interior is None else None
     if orbit and not frame_names:
         if "look_at_object" in params:
             frame_names = [params["look_at_object"]]
@@ -1445,12 +1536,15 @@ def cmd_setup_camera(params, ctx):
         scene.camera = obj
 
     bpy.context.view_layer.update()
-    return {
+    out = {
         "camera": obj.name,
         "location": _round_vec(obj.location),
         "rotation": _rad_to_deg_list(obj.rotation_euler),
         "lens": round(float(cam.lens), 3),
     }
+    if interior:
+        out.update(interior)
+    return out
 
 
 _SKY_EXPOSURE = 0.1
@@ -1583,6 +1677,10 @@ def cmd_render_settings(params, ctx):
     }
 
 
+_EXT_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".exr": "OPEN_EXR", ".tif": "TIFF",
+                ".tiff": "TIFF", ".webp": "WEBP"}
+
+
 def cmd_render(params, ctx):
     scene = bpy.context.scene
     old_cam = scene.camera
@@ -1604,8 +1702,14 @@ def cmd_render(params, ctx):
     )
 
     old_filepath = scene.render.filepath
+    old_format = scene.render.image_settings.file_format
+    # The file extension decides the format; otherwise Blender writes e.g. 'a.png.jpg' and the
+    # preview/analysis below silently finds no file.
+    fmt = _EXT_FORMATS.get(os.path.splitext(abs_path)[1].lower())
     t0 = time.monotonic()
     try:
+        if fmt and fmt != old_format:
+            scene.render.image_settings.file_format = fmt
         scene.render.filepath = abs_path
         if params.get("animation"):
             bpy.ops.render.render(animation=True, write_still=False)
@@ -1617,6 +1721,11 @@ def cmd_render(params, ctx):
         bpy.ops.render.render(animation=False, write_still=True)
     finally:
         scene.render.filepath = old_filepath
+        if scene.render.image_settings.file_format != old_format:
+            try:
+                scene.render.image_settings.file_format = old_format
+            except TypeError:
+                pass
         if "camera" in params:
             scene.camera = old_cam
 
@@ -1783,12 +1892,23 @@ def cmd_collection(params, ctx):
         col.name = params["new_name"]
         return {"collection": col.name}
     if action == "delete":
-        root = bpy.context.scene.collection
+        # Objects AND child collections move up to the parent collection; removing the collection
+        # alone would orphan its children (their objects vanish from the scene).
+        scene_root = bpy.context.scene.collection
+        parent = scene_root if col.name in scene_root.children else next(
+            (c for c in bpy.data.collections if col.name in c.children), scene_root)
+        moved = []
         for o in list(col.objects):
-            if len(o.users_collection) <= 1:
-                root.objects.link(o)
+            if len(o.users_collection) <= 1 and o.name not in parent.objects:
+                parent.objects.link(o)
+                moved.append(o.name)
+        kids = []
+        for child in list(col.children):
+            if child.name not in parent.children:
+                parent.children.link(child)
+            kids.append(child.name)
         bpy.data.collections.remove(col)
-        return {"deleted": name}
+        return {"deleted": name, "moved_to": parent.name, "moved_objects": moved, "moved_collections": kids}
     if action in ("move_objects", "link_objects"):
         objs = [_get_object(n) for n in (params.get("objects") or [])]
         for o in objs:
@@ -2065,3 +2185,8 @@ HANDLERS.update(handlers_ext.HANDLERS)
 from . import handlers_pro  # noqa: E402
 
 HANDLERS.update(handlers_pro.HANDLERS)
+
+# v3.1 extensions (pbr_material, image_plane, create_room + interior camera/lighting/audit helpers).
+from . import handlers_interior  # noqa: E402
+
+HANDLERS.update(handlers_interior.HANDLERS)

@@ -153,12 +153,14 @@ TOOLS = [
 
     _tool(
         "blender_duplicate_object", "Nesneyi çoğalt",
-        "Bir nesneyi bir veya birden çok kez kopyalar; her kopya öncekine göre offset/rotation_offset (derece) ile kaydırılır.",
+        "Bir nesneyi bir veya birden çok kez kopyalar; her kopya öncekine göre offset/rotation_offset (derece) ile kaydırılır. "
+        "Çocuk nesneler (parent'lı parçalar: sandalye ayakları vb.) varsayılan olarak birlikte kopyalanır.",
         {
             "name": NAME,
             "count": {"type": "integer", "minimum": 1, "maximum": 1000},
             "offset": VEC3, "rotation_offset": VEC3, "scale_factor": {"type": "number", "exclusiveMinimum": 0},
             "linked": {"type": "boolean", "description": "Mesh verisini paylaş (bağlı kopya)."},
+            "include_children": {"type": "boolean", "description": "Çocuk nesneleri de kopyala (varsayılan true)."},
             "new_name": NAME,
         }, required=["name"]),
 
@@ -270,8 +272,12 @@ TOOLS = [
         "blender_setup_camera", "Kamera kur",
         "Kamerayı konumlandırır (yoksa oluşturur), bir noktaya ya da nesneye baktırır, lens/DOF ayarlar ve aktif kamera yapar. "
         "En kolay kadraj: orbit_azimuth + orbit_elevation (+ frame_objects) - kamera nesnelerin etrafında o açıya yerleşir ve "
-        "hepsini kadraja sığdırır; clip mesafeleri otomatik ayarlanır.",
+        "hepsini kadraja sığdırır; clip mesafeleri otomatik ayarlanır. İÇ MEKÂN: inside=<oda adı> kamerayı odanın İÇİNE, "
+        "göz hizasına (eye_height), orbit_azimuth'un gösterdiği duvarın önüne yerleştirir, karşıya baktırır ve lens verilmezse "
+        "odayı sığdıran geniş açıyı (14-35 mm) seçer (orbit/frame_objects odayı dışarıdan, duvarın arkasından çeker).",
         {
+            "inside": dict(NAME, description="İç mekân çekimi: oda nesnesi (blender_create_room kökü veya odanın kendisi)."),
+            "eye_height": {"type": "number", "exclusiveMinimum": 0, "description": "inside ile kamera yüksekliği, zeminden (varsayılan 1.5)."},
             "orbit_azimuth": {"type": "number", "description": "Nesnenin etrafındaki yatay açı (derece): 0=önden(-Y), 90=sağdan(+X), 180=arkadan, -90=soldan."},
             "orbit_elevation": {"type": "number", "minimum": -89, "maximum": 89, "description": "Yukarıdan bakış açısı (derece); 0=göz hizası."},
             "distance_factor": {"type": "number", "exclusiveMinimum": 0, "description": "Kadraj mesafesi çarpanı (varsayılan 1; <1 yakın, >1 uzak)."},
@@ -492,7 +498,9 @@ TOOLS = [
         "links ile bağlanır ({from_node, from_socket, to_node, to_socket}; soket adı veya indeksi). Konum verilmezse otomatik yerleşir. "
         "Varsayılan node adları: 'Principled BSDF', 'Material Output', 'Background', 'World Output', 'Group Input', 'Group Output'. "
         "geometry_nodes: target = nesne adı; modifier ve grup yoksa oluşturulur; interface ile grup girişleri eklenip "
-        "modifier_inputs ile değerleri ayarlanır. Dosya/script node'ları engellidir.",
+        "modifier_inputs ile değerleri ayarlanır. Image Texture için properties.image çalışma klasöründeki bir görüntü yolu "
+        "olabilir (yüklenir); properties.colorspace='Non-Color' veri haritaları (roughness/normal) içindir. "
+        "Dosya/script node'ları engellidir.",
         {
             "target_type": {"type": "string", "enum": ["material", "world", "geometry_nodes", "node_group"]},
             "target": {"type": "string", "maxLength": 255, "description": "Materyal adı / dünya adı (boş: aktif) / nesne adı / grup adı."},
@@ -551,9 +559,16 @@ TOOLS = [
         "Tek çağrıda profesyonel ışık kurulumu: three_point (key/fill/rim), studio (softbox + üst ışık, gri fon), "
         "outdoor (güneş + prosedürel gökyüzü), dramatic (spot + soğuk rim, karanlık fon), night (ay ışığı + sıcak pratik ışık). "
         "Işıklar hedef nesnelerin boyutuna ve aktif kameranın yönüne göre yerleştirilir; 'MCP_Lighting' koleksiyonundaki önceki "
-        "preset ışıkları değiştirilir.",
+        "preset ışıkları değiştirilir. interior: ODA İÇİ (inside=<oda>): tavan altında yumuşak alan ışığı, windows=[pencere "
+        "marker'ları/camları] için içeri bakan pencere ışığı + içeri giren güneş (Cycles'ta ışık portalı da), "
+        "practicals=[lambalar] için sıcak (2700K) nokta ışıklar; diğer hazırlar iç mekânda duvarların dışında kalır.",
         {
-            "preset": {"type": "string", "enum": ["three_point", "studio", "outdoor", "dramatic", "night"]},
+            "preset": {"type": "string", "enum": ["three_point", "studio", "outdoor", "dramatic", "night", "interior"]},
+            "inside": dict(NAME, description="interior: oda nesnesi (create_room kökü). Sahnede tek oda varsa otomatik bulunur."),
+            "windows": {"type": "array", "items": NAME, "maxItems": 50,
+                        "description": "interior: pencereler (create_room'un döndürdüğü opening marker'ları veya cam/çerçeve mesh'leri)."},
+            "practicals": {"type": "array", "items": NAME, "maxItems": 50,
+                           "description": "interior: içine sıcak nokta ışık konacak lamba nesneleri (lambader, abajur)."},
             "target_objects": {"type": "array", "items": NAME, "maxItems": 1000},
             "intensity": {"type": "number", "exclusiveMinimum": 0, "description": "Güç çarpanı (varsayılan 1)."},
             "set_world": {"type": "boolean", "description": "Uygun dünya arka planını da ayarla (varsayılan true)."},
@@ -581,6 +596,7 @@ TOOLS = [
             "max_slope": {"type": "number", "minimum": 0, "maximum": 180, "description": "Bu açıdan dik yüzeylere koyma (derece)."},
             "offset_z": {"type": "number"},
             "linked": {"type": "boolean"},
+            "include_children": {"type": "boolean", "description": "Kaynağın çocuk nesnelerini de kopyala (varsayılan true)."},
             "collection": {"type": "string", "maxLength": 255},
             "hide_source": {"type": "boolean"},
         }, required=["source"], timeout=300.0),
@@ -588,10 +604,14 @@ TOOLS = [
     _tool(
         "blender_uv_unwrap", "UV aç",
         "Mesh nesnelerinin UV haritasını oluşturur: smart_project (varsayılan), cube_project, cylinder_project, "
-        "sphere_project, unwrap (açı tabanlı, dikiş gerektirir). Doku kullanmadan önce önerilir.",
+        "sphere_project, unwrap (açı tabanlı, dikiş gerektirir), world_box (DÜNYA koordinatından kutu projeksiyonu: "
+        "1 UV birimi = tile_size_m metre, nesne ölçeğinden bağımsız - zemin, duvar, tekrar eden dokular için en iyisi). "
+        "Doku kullanmadan önce önerilir.",
         {
             "objects": NAMES,
-            "method": {"type": "string", "enum": ["smart_project", "cube_project", "cylinder_project", "sphere_project", "unwrap"]},
+            "method": {"type": "string", "enum": ["smart_project", "cube_project", "cylinder_project", "sphere_project", "unwrap",
+                                                  "world_box"]},
+            "tile_size_m": {"type": "number", "exclusiveMinimum": 0, "description": "world_box: 1 UV biriminin metre karşılığı (varsayılan 1)."},
             "angle_limit": {"type": "number", "minimum": 1, "maximum": 89},
             "island_margin": {"type": "number", "minimum": 0, "maximum": 1},
             "cube_size": {"type": "number", "exclusiveMinimum": 0},
@@ -696,7 +716,7 @@ TOOLS = [
         "kapatılır (cap_end=false: açık). İçi boş kap için profili dıştan yukarı, sonra içten aşağı çizin: "
         "[[0,0],[0.05,0],[0.06,0.2],[0.055,0.2],[0.045,0.01],[0,0.01]]). 'prism' -> outline [[x, y], ...] çokgeni height kadar yükseltilir (duvar, zemin planı, harf, levha; "
         "içbükey olabilir). 'rounded_box' -> size + radius ile yuvarlatılmış kutu (mobilya, cihaz). 'tube' -> radius, "
-        "inner_radius, depth (boru, halka). 'capsule' -> radius, depth. 'stairs' -> steps, rise, run, width. Taban z=0'dadır.",
+        "inner_radius, depth (boru, halka). 'capsule' -> radius, depth. 'stairs' -> steps, rise, run, width. Taban z=0'dadır; rounded_box ise MERKEZLİDİR (zemine oturtmak için location z = size_z/2 veya blender_arrange mode='drop').",
         {
             "kind": {"type": "string", "enum": ["lathe", "prism", "rounded_box", "tube", "capsule", "stairs"]},
             "name": NAME,
@@ -737,12 +757,155 @@ TOOLS = [
         }, required=["object", "cutters"], destructive=True, timeout=300.0),
 
     _tool(
+        "blender_pbr_material", "Görüntü dokulu PBR materyal",
+        "Çalışma klasöründeki görüntü haritalarından (base_color, roughness, metallic, normal, height, ao, alpha, emission) "
+        "doğru renk uzaylarıyla (renk haritaları sRGB, diğerleri Non-Color) tam bir PBR materyali kurar ve nesnelere atar. "
+        "tile_size_m bir doku tekrarının gerçek boyudur (örn. parke dokusu 1.2 m'lik alanı gösteriyorsa 1.2). "
+        "projection='UV' (varsayılan; nesnelerde blender_uv_unwrap method='world_box' olmalı) veya 'BOX' (UV gerektirmez, "
+        "nesne koordinatından kutu projeksiyonu; ölçek uygulanmış olmalı). Antigravity vb. ile üretilmiş görselleri kullanmanın yolu budur.",
+        {
+            "material": NAME,
+            "maps": _obj({k: FILENAME for k in ("base_color", "roughness", "metallic", "normal", "height", "ao", "alpha",
+                                                "emission")},
+                         desc="Harita adı -> çalışma klasörüne göreli görüntü yolu. En az biri gerekli."),
+            "objects": {"type": "array", "items": NAME, "maxItems": 1000},
+            "assign_mode": {"type": "string", "enum": ["replace_all", "append", "first_slot"]},
+            "projection": {"type": "string", "enum": ["UV", "BOX"]},
+            "tile_size_m": {"anyOf": [{"type": "number", "exclusiveMinimum": 0},
+                                      {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0},
+                                       "minItems": 2, "maxItems": 2}],
+                            "description": "Bir doku tekrarının metre cinsinden boyu: sayı veya [x, y]."},
+            "box_blend": {"type": "number", "minimum": 0, "maximum": 1, "description": "BOX kenar yumuşatma (varsayılan 0.2)."},
+            "normal_strength": {"type": "number", "minimum": 0, "maximum": 10},
+            "height_strength": {"type": "number", "minimum": 0, "maximum": 10},
+            "ao_strength": {"type": "number", "minimum": 0, "maximum": 1},
+            "emission_strength": {"type": "number", "minimum": 0},
+            "roughness": {"type": "number", "minimum": 0, "maximum": 1, "description": "roughness haritası yoksa sabit değer."},
+            "metallic": {"type": "number", "minimum": 0, "maximum": 1, "description": "metallic haritası yoksa sabit değer."},
+            "derive": _obj({
+                "roughness": {"anyOf": [{"type": "boolean"},
+                                        {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1},
+                                         "minItems": 2, "maxItems": 2}],
+                              "description": "true veya [min, max]: pürüzlülüğü renkten türet (koyu = pürüzlü; varsayılan [0.35, 0.75])."},
+                "bump": {"anyOf": [{"type": "boolean"}, {"type": "number", "minimum": 0, "maximum": 2}],
+                         "description": "true veya güç (varsayılan 0.3): renkten kabartma türet (normal/height haritası yoksa)."},
+            }, desc="TEK renk görselinden eksik haritaları türet (Antigravity tek görsel üretir). Görüntünün kendi "
+                    "parlaklık aralığına göre normalize edilir."),
+            "seamless": {"type": "boolean", "description": "Her haritanın dikişsiz kopyasını '<ad>_seamless.<uzantı>' olarak "
+                                                           "yazıp onu kullan (üretilmiş görseller genelde kenardan eşleşmez)."},
+            "seamless_blend": {"type": "number", "minimum": 0.02, "maximum": 0.45,
+                               "description": "seamless geçiş bandı, kenar başına görüntü oranı (varsayılan 0.25)."},
+            "anti_tile": {"anyOf": [{"type": "boolean"}, {"type": "number", "minimum": 0, "maximum": 1}],
+                          "description": "Tekrar desenini kır: her harita kaydırılmış ikinci örnekle gürültü maskesiyle "
+                                         "karıştırılır (true veya 0-1 güç). Büyük zemin/duvarlar için."},
+        }, required=["material", "maps"], timeout=300.0),
+
+    _tool(
+        "blender_make_seamless", "Dokuyu dikişsiz yap",
+        "Çalışma klasöründeki bir görüntünün kenarları eşleşen (tekrarlandığında dikiş çizgisi görünmeyen) bir kopyasını "
+        "yazar: her eksende görüntü, yarım boy kaydırılmış kopyasıyla kenarlara doğru harmanlanır. Sonuçta "
+        "seam_ratio_before/after döner (kenardaki renk sıçramasının görüntü içindeki en güçlü çizgiye oranı: <= ~1 = dikiş görünmez, >>1 = belirgin dikiş). Tek tek yapmak yerine blender_pbr_material seamless=true da "
+        "kullanılabilir.",
+        {
+            "image": FILENAME,
+            "output": dict(FILENAME, description="Çıktı yolu (varsayılan '<ad>_seamless.<uzantı>'); png, jpg, exr, tif, webp."),
+            "blend": {"type": "number", "minimum": 0.02, "maximum": 0.45,
+                      "description": "Geçiş bandı genişliği, kenar başına görüntü oranı (varsayılan 0.25)."},
+        }, required=["image"], timeout=180.0),
+
+    _tool(
+        "blender_place_on_wall", "Duvara yerleştir",
+        "Nesneyi odanın duvarına göre yerleştirir: önü (-Y, MCP kuralı) odanın İÇİNE bakacak şekilde döndürür ve arkasını "
+        "duvarın iç yüzüne yaslar (gap). Tablo, ayna, TV, raf, dolap, yatak başlığı, kitaplık için. offset duvar ortasından "
+        "uzaklıktır (north/south için +X, east/west için +Y yönünde; create_room ile aynı); center_height veya bottom_height "
+        "zeminden yüksekliktir (ikisi de verilmezse yükseklik korunur). Nesnenin önü -Y değilse yaw_offset (derece) verin. "
+        "Pencere/kapı boşluğunun önüne düşerse uyarır. Oda: create_room kökü (sahnede tek oda varsa otomatik).",
+        {
+            "object": NAME,
+            "wall": {"type": "string", "enum": ["north", "south", "east", "west"]},
+            "room": NAME,
+            "offset": {"type": "number", "description": "Duvar ortasından uzaklık (m); verilmezse mevcut konum korunur."},
+            "center_height": {"type": "number", "description": "Nesne merkezinin zeminden yüksekliği (tablo için ~1.5)."},
+            "bottom_height": {"type": "number", "description": "Nesne altının zeminden yüksekliği (dolap/yatak için 0)."},
+            "gap": {"type": "number", "minimum": 0, "maximum": 1, "description": "Duvarla arasındaki boşluk (varsayılan 0.005)."},
+            "yaw_offset": {"type": "number", "description": "Nesnenin önü -Y değilse ek Z dönüşü (derece)."},
+            "keep_rotation": {"type": "boolean", "description": "Döndürme; yalnızca duvara yasla."},
+        }, required=["object", "wall"], timeout=60.0),
+
+    _tool(
+        "blender_image_plane", "Görüntüyü düzleme yerleştir",
+        "Çalışma klasöründeki bir görüntüyü EN-BOY ORANI KORUNMUŞ dik bir düzleme koyar: tablo, poster, fotoğraf, TV/monitör "
+        "ekranı (mode='emissive'), pencere dışı manzara (emissive). height veya width metre verilir, diğeri görüntüden hesaplanır. "
+        "frame ile çerçeve (çıta genişliği, derinlik, materyal hazırı) eklenir. Düzlem -Y yönüne bakar; duvara asmak için "
+        "blender_place_on_wall kullanın (yönü ve duvara yaslamayı kendisi hesaplar).",
+        {
+            "image": FILENAME,
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "name": NAME,
+            "location": VEC3,
+            "rotation": dict(VEC3, description="Euler XYZ, derece."),
+            "parent": dict(NAME, description="Ebeveyn nesne; konum DÜNYA uzayında kalır."),
+            "collection": {"type": "string", "maxLength": 255},
+            "mode": {"type": "string", "enum": ["surface", "emissive"]},
+            "strength": {"type": "number", "minimum": 0, "description": "emissive ışıma gücü (varsayılan 1)."},
+            "roughness": {"type": "number", "minimum": 0, "maximum": 1},
+            "use_alpha": {"type": "boolean", "description": "PNG saydamlığını kullan (sticker, logo)."},
+            "thickness": {"type": "number", "minimum": 0, "maximum": 1, "description": "Tuval/pano kalınlığı (m)."},
+            "material": NAME,
+            "frame": _obj({
+                "width": {"type": "number", "exclusiveMinimum": 0, "description": "Çıta genişliği (varsayılan 0.04)."},
+                "depth": {"type": "number", "exclusiveMinimum": 0, "description": "Çerçeve derinliği (varsayılan 0.03)."},
+                "preset": {"type": "string", "description": "blender_material_preset adı (varsayılan wood)."},
+                "color": COLOR,
+                "material": NAME,
+            }),
+        }, required=["image"], timeout=120.0),
+
+    _tool(
+        "blender_create_room", "Oda kur",
+        "Tek çağrıda iç mekân kabuğu: zemin, kalın duvarlar (kapı/pencere boşluklarıyla), tavan. size İÇ ölçüdür "
+        "[genişlik X, derinlik Y, yükseklik Z]; iç zemin z=0 (location'a göre). Duvarlar: north (+Y), south (-Y), east (+X), "
+        "west (-X); opening offset'i duvar ortasından ölçülür (north/south için +X yönünde, east/west için +Y yönünde). "
+        "Parçalar '<name>' empty'sine bağlı, 'Structure' koleksiyonunda; UV'ler gerçek ölçekli (world_box). Her açıklık için "
+        "bir marker empty döner (lighting_preset interior windows=[...] için). fit_openings (varsayılan true) boşluklara "
+        "doğrama takar: pencereye kasa + cam (ışığı geçirir) + iç denizlik, kapıya kasa + kapalı kanat + kol; parça adları "
+        "openings[].parts içinde döner. Varsayılan materyaller (açık duvar, ahşap zemin) blender_pbr_material ile "
+        "değiştirilebilir.",
+        {
+            "name": NAME,
+            "size": dict(VEC3, description="İç ölçü [genişlik, derinlik, yükseklik] metre (varsayılan [5, 4, 2.8])."),
+            "location": dict(VEC3, description="İç zemin merkezinin dünya konumu (varsayılan orijin)."),
+            "wall_thickness": {"type": "number", "minimum": 0.02, "maximum": 2},
+            "floor_thickness": {"type": "number", "minimum": 0.02, "maximum": 2},
+            "ceiling": {"type": "boolean", "description": "Tavan ekle (varsayılan true)."},
+            "openings": {"type": "array", "maxItems": 40, "items": _obj({
+                "wall": {"type": "string", "enum": ["north", "south", "east", "west"]},
+                "kind": {"type": "string", "enum": ["window", "door"]},
+                "offset": {"type": "number", "description": "Duvar ortasından uzaklık (m)."},
+                "width": {"type": "number", "exclusiveMinimum": 0},
+                "height": {"type": "number", "exclusiveMinimum": 0},
+                "sill": {"type": "number", "minimum": 0, "description": "Alt kot (pencere varsayılan 0.9, kapı 0)."},
+            }, required=["wall"])},
+            "wall_color": COLOR,
+            "ceiling_color": COLOR,
+            "floor_preset": {"type": "string", "description": "Zemin için blender_material_preset adı (varsayılan wood)."},
+            "floor_color": COLOR,
+            "wall_material": NAME,
+            "collection": {"type": "string", "maxLength": 255},
+            "fit_openings": {"type": "boolean", "description": "Boşluklara pencere/kapı doğraması tak (varsayılan true)."},
+            "frame_color": dict(COLOR, description="Pencere/kapı kasası rengi (varsayılan '#F3F2EE')."),
+            "door_color": dict(COLOR, description="Kapı kanadı rengi (ahşap, varsayılan '#8A6440')."),
+        }, timeout=300.0),
+
+    _tool(
         "blender_guide", "Kullanım rehberi",
         "Bu MCP ile yüksek kaliteli sonuç üretmek için kısa, uygulanabilir rehber döndürür (Blender'a bağlanmaz). Bir işe "
         "başlamadan önce ilgili konuyu okuyun: workflow (önerilen adımlar), modeling, materials, lighting, camera, rendering, "
-        "geometry_nodes, dimensions (gerçek dünya ölçüleri), troubleshooting.",
+        "geometry_nodes, dimensions (gerçek dünya ölçüleri), interior (oda/iç mekân), textures (görüntü dokuları, "
+        "PBR haritaları, posterler), troubleshooting.",
         {"topic": {"type": "string", "enum": ["workflow", "modeling", "materials", "lighting", "camera", "rendering",
-                                              "geometry_nodes", "dimensions", "troubleshooting"]}},
+                                              "geometry_nodes", "dimensions", "interior", "textures", "troubleshooting"]}},
         required=["topic"], read_only=True, idempotent=True, timeout=5.0),
 
     _tool(

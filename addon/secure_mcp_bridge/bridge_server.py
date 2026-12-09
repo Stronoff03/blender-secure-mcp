@@ -231,6 +231,7 @@ class BridgeServer:
                 "python_mode": self.python_mode,
                 "workspace_dir": self.workspace_dir,
             }
+            handlers.reset_undo()
             try:
                 call.result = handler(call.params, ctx)
                 call.ok = True
@@ -251,6 +252,12 @@ class BridgeServer:
                 self.last_error = call.error_msg
                 self._log_event(call.cmd, "İSTİSNA", dt, call.error_msg)
             finally:
+                # One undo step per command, recorded AFTER it ran (also after a partial failure,
+                # so whatever was changed can still be undone).
+                try:
+                    handlers.flush_undo()
+                except Exception:
+                    pass
                 call.done.set()
 
     def _timer_tick(self):
