@@ -33,7 +33,7 @@ from schema_check import SchemaError, validate  # noqa: E402
 from tool_schemas import LOCAL_TOOLS, TOOLS_BY_NAME, public_tool_list  # noqa: E402
 
 SERVER_NAME = "blender-secure-mcp"
-SERVER_VERSION = "3.1.0"
+SERVER_VERSION = "3.2.0"
 SUPPORTED_PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 MAX_LINE_BYTES = 32 * 1024 * 1024
 BATCH_FORBIDDEN = {"blender_batch", "blender_launch", "blender_guide"}
@@ -47,10 +47,11 @@ INSTRUCTIONS = (
     "KUR: create_object (primitifler), create_shape (lathe/prism/rounded_box/tube/capsule/stairs), create_mesh (özel), "
     "edit_mesh, boolean, manage_modifier, duplicate_object, scatter; oda kabuğu için create_room. Çok adımlı işleri "
     "blender_batch ile TEK çağrıda yap; screenshot_after ile sonucu aynı çağrıda gör.\n"
-    "YERLEŞTİR: koordinat hesaplamak yerine blender_arrange (on_top_of, drop, grid, circle, align); doğrulama için "
-    "blender_measure.\n"
+    "YERLEŞTİR: koordinat hesaplamak yerine blender_arrange (on_top_of, drop, grid, circle, align); duvara dayalı/asılı "
+    "her şey için place_on_wall; doğrulama için blender_measure.\n"
     "GÖRÜNÜM: blender_material_preset (hazır kaliteli materyaller) veya set_material / node_graph; görüntü dosyalarından "
-    "doku: pbr_material (+ uv_unwrap method='world_box'), tablo/poster/ekran: image_plane; lighting_preset; "
+    "doku: pbr_material (+ uv_unwrap method='world_box'; tek renk görselinden derive, dikiş için seamless, tekrar için "
+    "anti_tile), tablo/poster/ekran: image_plane; lighting_preset; "
     "setup_camera (orbit_azimuth + orbit_elevation + frame_objects). İÇ MEKÂN: setup_camera inside=<oda> ve "
     "lighting_preset preset='interior' (blender_guide topic='interior').\n"
     "DENETLE ve GÖR: iş bitmeden önce blender_scene_audit çağır ve error/warning'leri 'fix' alanındaki araçla düzelt; "

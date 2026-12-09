@@ -782,14 +782,62 @@ TOOLS = [
             "emission_strength": {"type": "number", "minimum": 0},
             "roughness": {"type": "number", "minimum": 0, "maximum": 1, "description": "roughness haritası yoksa sabit değer."},
             "metallic": {"type": "number", "minimum": 0, "maximum": 1, "description": "metallic haritası yoksa sabit değer."},
-        }, required=["material", "maps"], timeout=120.0),
+            "derive": _obj({
+                "roughness": {"anyOf": [{"type": "boolean"},
+                                        {"type": "array", "items": {"type": "number", "minimum": 0, "maximum": 1},
+                                         "minItems": 2, "maxItems": 2}],
+                              "description": "true veya [min, max]: pürüzlülüğü renkten türet (koyu = pürüzlü; varsayılan [0.35, 0.75])."},
+                "bump": {"anyOf": [{"type": "boolean"}, {"type": "number", "minimum": 0, "maximum": 2}],
+                         "description": "true veya güç (varsayılan 0.3): renkten kabartma türet (normal/height haritası yoksa)."},
+            }, desc="TEK renk görselinden eksik haritaları türet (Antigravity tek görsel üretir). Görüntünün kendi "
+                    "parlaklık aralığına göre normalize edilir."),
+            "seamless": {"type": "boolean", "description": "Her haritanın dikişsiz kopyasını '<ad>_seamless.<uzantı>' olarak "
+                                                           "yazıp onu kullan (üretilmiş görseller genelde kenardan eşleşmez)."},
+            "seamless_blend": {"type": "number", "minimum": 0.02, "maximum": 0.45,
+                               "description": "seamless geçiş bandı, kenar başına görüntü oranı (varsayılan 0.25)."},
+            "anti_tile": {"anyOf": [{"type": "boolean"}, {"type": "number", "minimum": 0, "maximum": 1}],
+                          "description": "Tekrar desenini kır: her harita kaydırılmış ikinci örnekle gürültü maskesiyle "
+                                         "karıştırılır (true veya 0-1 güç). Büyük zemin/duvarlar için."},
+        }, required=["material", "maps"], timeout=300.0),
+
+    _tool(
+        "blender_make_seamless", "Dokuyu dikişsiz yap",
+        "Çalışma klasöründeki bir görüntünün kenarları eşleşen (tekrarlandığında dikiş çizgisi görünmeyen) bir kopyasını "
+        "yazar: her eksende görüntü, yarım boy kaydırılmış kopyasıyla kenarlara doğru harmanlanır. Sonuçta "
+        "seam_ratio_before/after döner (kenardaki renk sıçramasının görüntü içindeki en güçlü çizgiye oranı: <= ~1 = dikiş görünmez, >>1 = belirgin dikiş). Tek tek yapmak yerine blender_pbr_material seamless=true da "
+        "kullanılabilir.",
+        {
+            "image": FILENAME,
+            "output": dict(FILENAME, description="Çıktı yolu (varsayılan '<ad>_seamless.<uzantı>'); png, jpg, exr, tif, webp."),
+            "blend": {"type": "number", "minimum": 0.02, "maximum": 0.45,
+                      "description": "Geçiş bandı genişliği, kenar başına görüntü oranı (varsayılan 0.25)."},
+        }, required=["image"], timeout=180.0),
+
+    _tool(
+        "blender_place_on_wall", "Duvara yerleştir",
+        "Nesneyi odanın duvarına göre yerleştirir: önü (-Y, MCP kuralı) odanın İÇİNE bakacak şekilde döndürür ve arkasını "
+        "duvarın iç yüzüne yaslar (gap). Tablo, ayna, TV, raf, dolap, yatak başlığı, kitaplık için. offset duvar ortasından "
+        "uzaklıktır (north/south için +X, east/west için +Y yönünde; create_room ile aynı); center_height veya bottom_height "
+        "zeminden yüksekliktir (ikisi de verilmezse yükseklik korunur). Nesnenin önü -Y değilse yaw_offset (derece) verin. "
+        "Pencere/kapı boşluğunun önüne düşerse uyarır. Oda: create_room kökü (sahnede tek oda varsa otomatik).",
+        {
+            "object": NAME,
+            "wall": {"type": "string", "enum": ["north", "south", "east", "west"]},
+            "room": NAME,
+            "offset": {"type": "number", "description": "Duvar ortasından uzaklık (m); verilmezse mevcut konum korunur."},
+            "center_height": {"type": "number", "description": "Nesne merkezinin zeminden yüksekliği (tablo için ~1.5)."},
+            "bottom_height": {"type": "number", "description": "Nesne altının zeminden yüksekliği (dolap/yatak için 0)."},
+            "gap": {"type": "number", "minimum": 0, "maximum": 1, "description": "Duvarla arasındaki boşluk (varsayılan 0.005)."},
+            "yaw_offset": {"type": "number", "description": "Nesnenin önü -Y değilse ek Z dönüşü (derece)."},
+            "keep_rotation": {"type": "boolean", "description": "Döndürme; yalnızca duvara yasla."},
+        }, required=["object", "wall"], timeout=60.0),
 
     _tool(
         "blender_image_plane", "Görüntüyü düzleme yerleştir",
         "Çalışma klasöründeki bir görüntüyü EN-BOY ORANI KORUNMUŞ dik bir düzleme koyar: tablo, poster, fotoğraf, TV/monitör "
         "ekranı (mode='emissive'), pencere dışı manzara (emissive). height veya width metre verilir, diğeri görüntüden hesaplanır. "
         "frame ile çerçeve (çıta genişliği, derinlik, materyal hazırı) eklenir. Düzlem -Y yönüne bakar; duvara asmak için "
-        "blender_arrange relation='in_front_of' target=<duvar> gap=0.005 veya rotation kullanın.",
+        "blender_place_on_wall kullanın (yönü ve duvara yaslamayı kendisi hesaplar).",
         {
             "image": FILENAME,
             "height": {"type": "number", "exclusiveMinimum": 0},
@@ -820,8 +868,10 @@ TOOLS = [
         "[genişlik X, derinlik Y, yükseklik Z]; iç zemin z=0 (location'a göre). Duvarlar: north (+Y), south (-Y), east (+X), "
         "west (-X); opening offset'i duvar ortasından ölçülür (north/south için +X yönünde, east/west için +Y yönünde). "
         "Parçalar '<name>' empty'sine bağlı, 'Structure' koleksiyonunda; UV'ler gerçek ölçekli (world_box). Her açıklık için "
-        "bir marker empty döner (pencere yerleştirmek ve lighting_preset interior windows=[...] için). Varsayılan materyaller "
-        "(açık duvar, ahşap zemin) blender_pbr_material ile değiştirilebilir.",
+        "bir marker empty döner (lighting_preset interior windows=[...] için). fit_openings (varsayılan true) boşluklara "
+        "doğrama takar: pencereye kasa + cam (ışığı geçirir) + iç denizlik, kapıya kasa + kapalı kanat + kol; parça adları "
+        "openings[].parts içinde döner. Varsayılan materyaller (açık duvar, ahşap zemin) blender_pbr_material ile "
+        "değiştirilebilir.",
         {
             "name": NAME,
             "size": dict(VEC3, description="İç ölçü [genişlik, derinlik, yükseklik] metre (varsayılan [5, 4, 2.8])."),
@@ -843,6 +893,9 @@ TOOLS = [
             "floor_color": COLOR,
             "wall_material": NAME,
             "collection": {"type": "string", "maxLength": 255},
+            "fit_openings": {"type": "boolean", "description": "Boşluklara pencere/kapı doğraması tak (varsayılan true)."},
+            "frame_color": dict(COLOR, description="Pencere/kapı kasası rengi (varsayılan '#F3F2EE')."),
+            "door_color": dict(COLOR, description="Kapı kanadı rengi (ahşap, varsayılan '#8A6440')."),
         }, timeout=300.0),
 
     _tool(

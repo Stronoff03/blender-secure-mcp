@@ -177,7 +177,7 @@ class TestMcpStdioProtocol(unittest.TestCase):
         self.assertEqual(lines[0]["id"], 1)
         self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "blender-secure-mcp")
         tools = lines[1]["result"]["tools"]
-        self.assertEqual(len(tools), 45)
+        self.assertEqual(len(tools), 47)
         self.assertEqual(set(t["name"] for t in tools), set(TOOLS_BY_NAME.keys()))
 
     def test_schema_validation_catches_bad_args(self):
@@ -202,6 +202,29 @@ class TestMcpStdioProtocol(unittest.TestCase):
         ):
             with self.assertRaises(SchemaError):
                 McpServer._prepare_batch({"commands": bad})
+
+    def test_v32_schemas(self):
+        pbr = TOOLS_BY_NAME["blender_pbr_material"]["inputSchema"]
+        validate({"material": "P", "maps": {"base_color": "t/p.png"}, "seamless": True, "anti_tile": 0.7,
+                  "derive": {"roughness": [0.3, 0.8], "bump": 0.4}}, pbr)
+        validate({"material": "P", "maps": {"base_color": "t/p.png"}, "anti_tile": True,
+                  "derive": {"roughness": True, "bump": True}}, pbr)
+        for bad in ({"derive": {"normal": True}}, {"derive": {"roughness": [0.3]}}, {"anti_tile": 2},
+                    {"seamless_blend": 0.9}):
+            with self.assertRaises(SchemaError, msg=str(bad)):
+                validate(dict({"material": "P", "maps": {"base_color": "p.png"}}, **bad), pbr)
+        wall = TOOLS_BY_NAME["blender_place_on_wall"]["inputSchema"]
+        validate({"object": "Tablo", "wall": "east", "center_height": 1.5, "offset": 0.3, "gap": 0.003}, wall)
+        for bad in ({"object": "T"}, {"object": "T", "wall": "up"}, {"object": "T", "wall": "north", "x": 1}):
+            with self.assertRaises(SchemaError, msg=str(bad)):
+                validate(bad, wall)
+        seam = TOOLS_BY_NAME["blender_make_seamless"]["inputSchema"]
+        validate({"image": "t/p.png", "output": "t/p_tile.png", "blend": 0.3}, seam)
+        for bad in ({}, {"image": "p.png", "blend": 0.6}, {"image": "p.png", "mode": "x"}):
+            with self.assertRaises(SchemaError, msg=str(bad)):
+                validate(bad, seam)
+        validate({"fit_openings": False, "frame_color": "#FFFFFF", "door_color": "#8A6440"},
+                 TOOLS_BY_NAME["blender_create_room"]["inputSchema"])
 
     def test_v31_schemas(self):
         validate({"material": "Parke", "maps": {"base_color": "textures/p.png", "normal": "textures/n.png"},

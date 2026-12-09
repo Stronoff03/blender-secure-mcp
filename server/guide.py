@@ -133,9 +133,13 @@ Kural: bevel/yuvarlatma nesne boyutunun ~%1-3'ü; küçük objeler (bardak) içi
 1. Kabuk: blender_create_room {"name": "Salon", "size": [5, 4, 2.8], "openings": [{"wall": "north", "kind": "window",
    "width": 1.6, "height": 1.4, "offset": 0.5}, {"wall": "east", "kind": "door", "offset": -1.0}]}.
    size İÇ ölçüdür; iç zemin z=0. Dönen 'openings' marker adlarını ve 'interior_bbox' değerini sakla.
-2. Mobilya: gerçek ölçüler (topic='dimensions'). Zemine oturtmak için blender_arrange mode='drop'; duvara yaslamak için
-   relation='in_front_of'/'behind' + target=<duvar> + align='keep'. Parçaları ana parçaya parent et (duplicate_object
-   çocukları da kopyalar). Pencere boşluğuna cam: create_object cube + material_preset 'glass', ölçü = marker boyutu.
+   Boşluklara doğrama otomatik takılır (pencere: kasa + ışığı geçiren cam + iç denizlik; kapı: kasa + kanat + kol);
+   istemiyorsan fit_openings=false. Renk: frame_color, door_color.
+2. Mobilya: gerçek ölçüler (topic='dimensions'), ÖNÜ -Y olacak şekilde modelle. Zemine oturtmak için blender_arrange
+   mode='drop'. Duvara dayalı her şey (dolap, kitaplık, yatak başlığı, TV ünitesi, tablo, ayna, raf) için
+   blender_place_on_wall {"object": "Dolap", "wall": "east", "offset": -0.8, "bottom_height": 0}: nesneyi odaya
+   bakacak şekilde döndürür ve duvara yaslar; asılı şeyler için center_height (tablo ~1.5). Kapının önünü kapatırsa
+   uyarır. Parçaları ana parçaya parent et (duplicate_object çocukları da kopyalar).
 3. Kamera: blender_setup_camera {"inside": "Salon", "orbit_azimuth": 30, "eye_height": 1.5}. azimuth hangi duvarın
    önünden bakılacağını seçer (0 = güney/-Y duvarı). lens verilmezse odayı sığdıran 14-35 mm seçilir. orbit/frame_objects
    iç mekânda KULLANMA (kamera duvarın arkasına düşer).
@@ -157,11 +161,16 @@ GÖRÜNTÜ DOKULARI (üretilmiş / indirilmiş görseller)
   UV istemiyorsan projection='BOX' (ölçek uygulanmış olmalı: object_operation apply_transforms).
 - Renk uzayı otomatik: base_color/emission sRGB, roughness/metallic/normal/height/ao/alpha Non-Color.
   node_graph ile elle kurarken properties {"image": "textures/x.png", "colorspace": "Non-Color"}.
-- Tek renk görseli varsa (normal haritası yok): height olarak da verip height_strength 0.1-0.3 ile hafif kabartma ekle.
-- Seamless olmayan doku dikiş gösterir: tile_size_m'i büyüt veya görseli yeniden üret.
+- Üretilmiş görsel genelde TEK renk görselidir. Eksik haritaları türet:
+  "derive": {"roughness": true, "bump": 0.3} (koyu yerler = derz/oluk: daha pürüzlü ve çukur). Gerçek roughness/normal
+  haritası verilmişse o kullanılır.
+- Üretilmiş görseller kenardan eşleşmez, döşenince DİKİŞ çizgisi çıkar: "seamless": true her haritanın
+  '<ad>_seamless.png' kopyasını yazar ve kullanır (tek görsel için blender_make_seamless).
+- Büyük yüzeyde tekrar deseni göze batar: "anti_tile": true (veya 0-1) aynı dokuyu kaydırılmış ikinci örnekle gürültü
+  maskesine göre karıştırır. Zemin/duvar için önerilen: {"seamless": true, "anti_tile": true, "derive": {...}}.
 - Tablo/poster/fotoğraf: blender_image_plane {"image": "art/tablo1.png", "height": 0.7, "frame": {"width": 0.04,
-  "preset": "wood", "color": "#2B1D14"}} -> arrange relation='in_front_of' target=<duvar> gap=0.005, align='keep' ile
-  duvara as; yüksekliği offset/location ile ayarla (göz hizası merkez ~1.5 m).
+  "preset": "wood", "color": "#2B1D14"}} -> blender_place_on_wall {"object": "<ad>", "wall": "east",
+  "center_height": 1.5, "offset": 0.3}: döndürmeyi ve duvara yaslamayı kendisi yapar.
 - TV/monitör ekranı ve pencere dışı manzara: image_plane mode='emissive' strength 1-3; manzarayı pencerenin 0.5-1 m
   dışına, pencereye bakacak şekilde (rotation) yerleştir.
 - Kitap sırtı, etiket gibi küçük baskılar: image_plane (küçük height) veya pbr_material + UV.""",

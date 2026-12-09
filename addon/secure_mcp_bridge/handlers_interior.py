@@ -5,13 +5,17 @@ v3.1 command handlers: interiors and image-based assets.
                    emission) with correct color spaces and real-world tiling (UV or box projection)
   image_plane    - an image on a correctly proportioned plane (painting, poster, screen, window view),
                    optionally framed
-  create_room    - floor, thick walls with door/window openings and ceiling in one call
+  create_room    - floor, thick walls with door/window openings and ceiling in one call; openings are
+                   fitted with window frames/glass/sills and door casings/leaves by default
+  place_on_wall  - turn an object to face into the room and push it flush against a wall (pictures,
+                   TVs, shelves, wardrobes, beds), with height/offset along the wall
+  make_seamless  - write a seamlessly tiling copy of a workspace image
 
 Also the interior helpers used by setup_camera(inside=...), lighting_preset(preset='interior') and
 scene_audit (rooms built by create_room carry their interior box in a custom property).
 
 Same rules as the other handler modules: validate inputs first, mark the undo step, confine every
-file to the workspace jail, bpy/bmesh/mathutils + stdlib only.
+file to the workspace jail, bpy/bmesh/mathutils + stdlib (numpy, bundled with Blender, for pixel work).
 """
 
 import math
@@ -98,6 +102,142 @@ def _tile_xy(val):
 
 
 # --------------------------------------------------------------------------
+# pixel helpers: seamless tiles, luminance statistics (numpy ships with Blender)
+# --------------------------------------------------------------------------
+
+_SAVE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".exr": "OPEN_EXR", ".tif": "TIFF",
+                 ".tiff": "TIFF", ".webp": "WEBP"}
+_MAX_PIXELS = 4096 * 4096
+
+
+def _pixels(img):
+    """(h, w, 4) float32 array of an image's stored pixel values."""
+    import numpy as np
+    w, h, ch = int(img.size[0]), int(img.size[1]), int(img.channels)
+    if w <= 0 or h <= 0:
+        raise HandlerError("Görüntü okunamadı veya boyutu 0: '%s'." % img.name)
+    if w * h > _MAX_PIXELS:
+        raise HandlerError("Görüntü çok büyük (%dx%d); en fazla 4096x4096 desteklenir." % (w, h))
+    buf = np.empty(w * h * ch, dtype=np.float32)
+    img.pixels.foreach_get(buf)
+    a = buf.reshape(h, w, ch)
+    if ch == 4:
+        return a
+    out = np.ones((h, w, 4), dtype=np.float32)
+    out[:, :, :min(ch, 3)] = a[:, :, :min(ch, 3)]
+    if ch < 3:
+        out[:, :, 1] = out[:, :, 2] = out[:, :, 0]
+    return out
+
+
+def _seam_ratio(a):
+    """Worst colour jump across a wrap-around border relative to the strongest column/row edge already
+    inside the image: <= ~1 = the tile border is no more visible than lines the texture has anyway
+    (plank joints, grout), >>1 = a visible seam."""
+    import numpy as np
+    rgb = a[:, :, :3]
+    ratios = []
+    for axis in (1, 0):
+        inner = np.abs(np.diff(rgb, axis=axis)).mean(axis=(0, 2) if axis == 1 else (1, 2))
+        edge = np.take(rgb, 0, axis=axis) - np.take(rgb, -1, axis=axis)
+        ratios.append(np.abs(edge).mean() / max(float(inner.max()), 1e-4))
+    return float(max(ratios))
+
+
+def _seamless_array(a, blend):
+    """Make a tile wrap seamlessly: per axis, cross-fade the image with a copy shifted by half its size.
+    The shifted copy is continuous across the borders and its own seam sits in the middle, where the
+    weight is fully on the original, so no seam is left anywhere."""
+    import numpy as np
+
+    def ramp(n):
+        idx = np.arange(n, dtype=np.float32)
+        t = np.clip(np.minimum(idx, n - 1 - idx) / max(blend * n, 1.0), 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+
+    h, w = a.shape[:2]
+    wx = ramp(w)[None, :, None]
+    a = a * wx + np.roll(a, w // 2, axis=1) * (1.0 - wx)
+    wy = ramp(h)[:, None, None]
+    return a * wy + np.roll(a, h // 2, axis=0) * (1.0 - wy)
+
+
+def _save_pixels(arr, abs_path, like):
+    import numpy as np
+    ext = os.path.splitext(abs_path)[1].lower()
+    h, w = arr.shape[:2]
+    out = bpy.data.images.new("MCP_tmp_save", w, h, alpha=True, float_buffer=bool(like.is_float))
+    try:
+        try:
+            out.colorspace_settings.name = like.colorspace_settings.name
+        except TypeError:
+            pass
+        out.pixels.foreach_set(np.ascontiguousarray(arr, dtype=np.float32).ravel())
+        out.filepath_raw = abs_path
+        out.file_format = _SAVE_FORMATS.get(ext, "PNG")
+        out.save()
+    finally:
+        bpy.data.images.remove(out)
+    norm = os.path.normcase(os.path.abspath(abs_path))
+    for im in bpy.data.images:  # a stale copy of the old file may already be loaded
+        if im.filepath and os.path.normcase(os.path.abspath(bpy.path.abspath(im.filepath))) == norm:
+            im.reload()
+
+
+def _seamless_target(rel):
+    stem, ext = os.path.splitext(rel)
+    if ext.lower() not in _SAVE_FORMATS:
+        ext = ".png"
+    return stem + "_seamless" + ext
+
+
+def make_seamless_file(rel, ctx, blend=0.25, output=None):
+    """Write a seamlessly tiling copy of a workspace image; returns (output_rel, info)."""
+    blend = max(0.02, min(0.45, float(blend)))
+    abs_in, rel = path_jail.resolve_in_jail(rel, ctx["workspace_dir"], allowed_exts=IMAGE_EXTS, must_exist=True)
+    out_rel = output or _seamless_target(rel)
+    if os.path.splitext(out_rel)[1].lower() not in _SAVE_FORMATS:
+        raise HandlerError("output uzantısı şunlardan biri olmalı: %s" % ", ".join(sorted(_SAVE_FORMATS)))
+    abs_out, out_rel = path_jail.resolve_in_jail(out_rel, ctx["workspace_dir"], allowed_exts=tuple(_SAVE_FORMATS),
+                                                 create_parents=True)
+    if os.path.normcase(abs_out) == os.path.normcase(abs_in):
+        raise HandlerError("output kaynak görüntüyle aynı olamaz.")
+    src = bpy.data.images.load(abs_in, check_existing=True)
+    a = _pixels(src)
+    before = _seam_ratio(a)
+    b = _seamless_array(a, blend)
+    _save_pixels(b, abs_out, src)
+    return out_rel, {"source": rel, "output": out_rel, "size": [int(src.size[0]), int(src.size[1])], "blend": blend,
+                     "seam_ratio_before": round(before, 3), "seam_ratio_after": round(_seam_ratio(b), 3)}
+
+
+def _luminance_range(img):
+    """5th / 95th percentile of the image's linear luminance (on a small copy)."""
+    import numpy as np
+    small = img.copy()
+    try:
+        w, h = int(small.size[0]), int(small.size[1])
+        if w * h > 256 * 256:
+            k = math.sqrt(256 * 256 / float(w * h))
+            small.scale(max(1, int(w * k)), max(1, int(h * k)))
+        a = _pixels(small)[:, :, :3]
+    finally:
+        bpy.data.images.remove(small)
+    if not img.is_float and img.colorspace_settings.name == "sRGB":
+        a = np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+    lum = a[:, :, 0] * 0.2126 + a[:, :, 1] * 0.7152 + a[:, :, 2] * 0.0722
+    lo, hi = float(np.percentile(lum, 5)), float(np.percentile(lum, 95))
+    return lo, max(hi, lo + 1e-3)
+
+
+def cmd_make_seamless(params, ctx):
+    out_rel, info = make_seamless_file(params["image"], ctx, params.get("blend", 0.25), params.get("output"))
+    info["note"] = ("Dikişsiz kopya yazıldı; blender_pbr_material maps içinde '%s' kullanın (veya pbr_material "
+                    "seamless=true her haritayı otomatik dönüştürür)." % out_rel)
+    return info
+
+
+# --------------------------------------------------------------------------
 # pbr_material
 # --------------------------------------------------------------------------
 
@@ -109,7 +249,18 @@ def cmd_pbr_material(params, ctx):
     for key, rel in maps.items():
         path_jail.resolve_in_jail(rel, ctx["workspace_dir"], allowed_exts=IMAGE_EXTS, must_exist=True)
     objs = [H._get_object(n) for n in params.get("objects") or []]
+    derive = params.get("derive") or {}
+    if derive and "base_color" not in maps:
+        raise HandlerError("derive, base_color haritasından türetir; maps.base_color verin.")
     H._push_undo("pbr_material")
+
+    seamless_info = {}
+    if params.get("seamless"):
+        maps = dict(maps)
+        for key in list(maps):
+            maps[key], info = make_seamless_file(maps[key], ctx, params.get("seamless_blend", 0.25))
+            seamless_info[key] = {"file": maps[key], "seam_ratio_before": info["seam_ratio_before"],
+                                  "seam_ratio_after": info["seam_ratio_after"]}
 
     projection = params.get("projection", "UV")
     tile = _tile_xy(params.get("tile_size_m"))
@@ -136,22 +287,99 @@ def cmd_pbr_material(params, ctx):
         mapping.inputs["Scale"].default_value = (1.0 / max(tile[0], 1e-6), 1.0 / max(tile[1], 1e-6),
                                                  1.0 / max(tile[0], 1e-6))
 
-    images, nodes = {}, {}
+    # anti_tile: every map is sampled a second time at an offset and the two samples are mixed by a
+    # large-scale noise mask, so the repeat pattern breaks up. A pure offset (no rotation) keeps
+    # tangent-space normal maps valid.
+    anti = params.get("anti_tile", False)
+    anti = (1.0 if anti is True else float(anti or 0.0))
+    vec_b = mask = None
+    if anti > 0:
+        shift = nt.nodes.new("ShaderNodeVectorMath")
+        shift.name = "AntiTile_Offset"
+        shift.operation = "ADD"
+        shift.location = (-950, 650)
+        nt.links.new(mapping.outputs["Vector"], shift.inputs[0])
+        shift.inputs[1].default_value = (0.37, 0.61, 0.23)
+        vec_b = shift.outputs["Vector"]
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.name = "AntiTile_Noise"
+        noise.location = (-950, 900)
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+        noise.inputs["Scale"].default_value = 0.6
+        noise.inputs["Detail"].default_value = 2.0
+        rng = nt.nodes.new("ShaderNodeMapRange")
+        rng.name = "AntiTile_Mask"
+        rng.location = (-750, 900)
+        nt.links.new(noise.outputs["Fac"], rng.inputs["Value"])
+        rng.inputs["From Min"].default_value = 0.42
+        rng.inputs["From Max"].default_value = 0.58
+        rng.inputs["To Max"].default_value = max(0.0, min(1.0, anti))
+        rng.clamp = True
+        mask = rng.outputs["Result"]
+
+    images, nodes, outs = {}, {}, {}
     order = ["base_color", "ao", "roughness", "metallic", "normal", "height", "alpha", "emission"]
     for i, key in enumerate(k for k in order if k in maps):
         img, rel = load_image(maps[key], ctx, non_color=key not in _COLOR_MAPS)
-        tex = nt.nodes.new("ShaderNodeTexImage")
-        tex.name = tex.label = "Map_" + key
-        tex.image = img
-        tex.location = (-800, 520 - 260 * i)
-        if projection == "BOX":
-            tex.projection = "BOX"
-            tex.projection_blend = float(params.get("box_blend", 0.2))
-        nt.links.new(mapping.outputs["Vector"], tex.inputs["Vector"])
+        samples = []
+        for vec in ([mapping.outputs["Vector"]] + ([vec_b] if vec_b is not None else [])):
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.name = tex.label = "Map_" + key + ("_B" if samples else "")
+            tex.image = img
+            tex.location = (-800 + 120 * len(samples), 520 - 260 * i - 40 * len(samples))
+            if projection == "BOX":
+                tex.projection = "BOX"
+                tex.projection_blend = float(params.get("box_blend", 0.2))
+            nt.links.new(vec, tex.inputs["Vector"])
+            samples.append(tex)
         images[key] = _image_info(img, rel)
-        nodes[key] = tex
+        nodes[key] = samples[0]
+        outs[key] = samples[0].outputs["Color"]
+        if len(samples) > 1:
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.name = "AntiTile_" + key
+            mix.data_type = "RGBA"
+            mix.location = (-520, 520 - 260 * i)
+            nt.links.new(mask, _sock(mix.inputs, "Factor_Float", "Factor"))
+            nt.links.new(samples[0].outputs["Color"], _sock(mix.inputs, "A_Color"))
+            nt.links.new(samples[1].outputs["Color"], _sock(mix.inputs, "B_Color"))
+            outs[key] = _sock(mix.outputs, "Result_Color")
 
-    color_out = nodes["base_color"].outputs["Color"] if "base_color" in nodes else None
+    # derive: roughness and bump from the base colour's luminance, normalised to the image's own range
+    # (generated images usually come as a single colour image).
+    derived = {}
+    if derive and "base_color" in nodes:
+        lo, hi = _luminance_range(nodes["base_color"].image)
+        bw = nt.nodes.new("ShaderNodeRGBToBW")
+        bw.name = "Derive_Luminance"
+        bw.location = (-520, -650)
+        nt.links.new(outs["base_color"], bw.inputs["Color"])
+        norm = nt.nodes.new("ShaderNodeMapRange")
+        norm.name = "Derive_Normalize"
+        norm.location = (-350, -650)
+        nt.links.new(bw.outputs["Val"], norm.inputs["Value"])
+        norm.inputs["From Min"].default_value = lo
+        norm.inputs["From Max"].default_value = hi
+        norm.clamp = True
+        derived["luminance_range"] = [round(lo, 4), round(hi, 4)]
+        rough = derive.get("roughness")
+        if rough is not None and "roughness" not in nodes:
+            rmin, rmax = (0.35, 0.75) if rough is True else (float(rough[0]), float(rough[1]))
+            rr = nt.nodes.new("ShaderNodeMapRange")
+            rr.name = "Derive_Roughness"
+            rr.location = (-150, -650)
+            nt.links.new(norm.outputs["Result"], rr.inputs["Value"])
+            rr.inputs["To Min"].default_value = rmax   # darker (grooves, grout) = rougher
+            rr.inputs["To Max"].default_value = rmin
+            outs["roughness"] = rr.outputs["Result"]
+            derived["roughness"] = [rmin, rmax]
+        bump_s = derive.get("bump")
+        if bump_s is not None and not ({"normal", "height"} & set(nodes)):
+            outs["height"] = norm.outputs["Result"]
+            params = dict(params, height_strength=(0.3 if bump_s is True else float(bump_s)))
+            derived["bump"] = params["height_strength"]
+
+    color_out = outs.get("base_color")
     if "ao" in nodes:
         mix = nt.nodes.new("ShaderNodeMix")
         mix.name = "AO_Multiply"
@@ -163,34 +391,34 @@ def cmd_pbr_material(params, ctx):
             nt.links.new(color_out, _sock(mix.inputs, "A_Color"))
         else:
             _sock(mix.inputs, "A_Color").default_value = (0.8, 0.8, 0.8, 1.0)
-        nt.links.new(nodes["ao"].outputs["Color"], _sock(mix.inputs, "B_Color"))
+        nt.links.new(outs["ao"], _sock(mix.inputs, "B_Color"))
         color_out = _sock(mix.outputs, "Result_Color")
     if color_out is not None:
         nt.links.new(color_out, bsdf.inputs["Base Color"])
-    if "roughness" in nodes:
-        nt.links.new(nodes["roughness"].outputs["Color"], bsdf.inputs["Roughness"])
-    if "metallic" in nodes:
-        nt.links.new(nodes["metallic"].outputs["Color"], bsdf.inputs["Metallic"])
-    if "alpha" in nodes:
-        nt.links.new(nodes["alpha"].outputs["Color"], bsdf.inputs["Alpha"])
-    if "emission" in nodes:
-        nt.links.new(nodes["emission"].outputs["Color"], P._i(bsdf, "Emission Color", "Emission"))
+    if "roughness" in outs:
+        nt.links.new(outs["roughness"], bsdf.inputs["Roughness"])
+    if "metallic" in outs:
+        nt.links.new(outs["metallic"], bsdf.inputs["Metallic"])
+    if "alpha" in outs:
+        nt.links.new(outs["alpha"], bsdf.inputs["Alpha"])
+    if "emission" in outs:
+        nt.links.new(outs["emission"], P._i(bsdf, "Emission Color", "Emission"))
         P._i(bsdf, "Emission Strength").default_value = float(params.get("emission_strength", 1.0))
 
     normal_out = None
-    if "normal" in nodes:
+    if "normal" in outs:
         nm = nt.nodes.new("ShaderNodeNormalMap")
         nm.location = (-400, -300)
         nm.inputs["Strength"].default_value = float(params.get("normal_strength", 1.0))
-        nt.links.new(nodes["normal"].outputs["Color"], nm.inputs["Color"])
+        nt.links.new(outs["normal"], nm.inputs["Color"])
         normal_out = nm.outputs["Normal"]
-    if "height" in nodes:
+    if "height" in outs:
         bump = nt.nodes.new("ShaderNodeBump")
         bump.location = (-150, -400)
         bump.inputs["Strength"].default_value = float(params.get("height_strength", 0.3))
         if "Distance" in bump.inputs:
             bump.inputs["Distance"].default_value = 0.01
-        nt.links.new(nodes["height"].outputs["Color"], bump.inputs["Height"])
+        nt.links.new(outs["height"], bump.inputs["Height"])
         if normal_out is not None:
             nt.links.new(normal_out, bump.inputs["Normal"])
         normal_out = bump.outputs["Normal"]
@@ -200,6 +428,12 @@ def cmd_pbr_material(params, ctx):
     assigned = _assign(mat, [o.name for o in objs], params.get("assign_mode", "replace_all"))
     res = {"material": mat.name, "projection": projection, "maps": images, "assigned_to": assigned,
            "tile_size_m": list(tile) if tile else None}
+    if seamless_info:
+        res["seamless"] = seamless_info
+    if anti > 0:
+        res["anti_tile"] = anti
+    if derive:
+        res["derived"] = derived
     warnings = []
     if projection == "BOX":
         scaled = [o.name for o in objs if max(abs(s - 1.0) for s in o.scale) > 1e-3]
@@ -223,19 +457,17 @@ def cmd_pbr_material(params, ctx):
 # image_plane
 # --------------------------------------------------------------------------
 
-def _frame_mesh(w, h, fw, depth):
-    """A closed rectangular ring around a w x h picture in the XZ plane; the picture's front is at y=0
-    and the frame sticks out towards -Y by 'depth'. One watertight mesh (no coincident vertices)."""
+def _ring_mesh(name, ow, oh, iw, ih, y0, y1, bevel=0.0):
+    """A closed rectangular ring in the XZ plane, centred on the origin: outer ow x oh, hole iw x ih,
+    spanning y0..y1. One watertight mesh (no coincident vertices)."""
     bm = bmesh.new()
     try:
-        hw, hh = w * 0.5, h * 0.5
-        outer = [(-hw - fw, -hh - fw), (hw + fw, -hh - fw), (hw + fw, hh + fw), (-hw - fw, hh + fw)]
-        inner = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
-        y_back, y_front = 0.002, 0.002 - depth
-        of = [bm.verts.new((x, y_front, z)) for x, z in outer]
-        inf = [bm.verts.new((x, y_front, z)) for x, z in inner]
-        ob = [bm.verts.new((x, y_back, z)) for x, z in outer]
-        inb = [bm.verts.new((x, y_back, z)) for x, z in inner]
+        outer = [(-ow / 2, -oh / 2), (ow / 2, -oh / 2), (ow / 2, oh / 2), (-ow / 2, oh / 2)]
+        inner = [(-iw / 2, -ih / 2), (iw / 2, -ih / 2), (iw / 2, ih / 2), (-iw / 2, ih / 2)]
+        of = [bm.verts.new((x, y0, z)) for x, z in outer]
+        inf = [bm.verts.new((x, y0, z)) for x, z in inner]
+        ob = [bm.verts.new((x, y1, z)) for x, z in outer]
+        inb = [bm.verts.new((x, y1, z)) for x, z in inner]
         for i in range(4):
             j = (i + 1) % 4
             bm.faces.new((of[i], of[j], inf[j], inf[i]))      # front ring
@@ -243,14 +475,21 @@ def _frame_mesh(w, h, fw, depth):
             bm.faces.new((of[i], ob[i], ob[j], of[j]))        # outer side
             bm.faces.new((inf[i], inf[j], inb[j], inb[i]))    # inner side
         bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
-        bmesh.ops.bevel(bm, geom=list(bm.edges), offset=min(fw, depth) * 0.08, segments=2, profile=0.5,
-                        affect="EDGES", clamp_overlap=True)
-        me = bpy.data.meshes.new("Frame")
+        if bevel > 0:
+            bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bevel, segments=2, profile=0.5,
+                            affect="EDGES", clamp_overlap=True)
+        me = bpy.data.meshes.new(name)
         bm.to_mesh(me)
         me.update()
         return me
     finally:
         bm.free()
+
+
+def _frame_mesh(w, h, fw, depth):
+    """Picture frame around a w x h picture; the picture's front is at y=0 and the frame sticks out
+    towards -Y by 'depth'."""
+    return _ring_mesh("Frame", w + 2 * fw, h + 2 * fw, w, h, 0.002 - depth, 0.002, min(fw, depth) * 0.08)
 
 
 def cmd_image_plane(params, ctx):
@@ -343,8 +582,8 @@ def cmd_image_plane(params, ctx):
     mn, mx = P._aabb(obj)
     res = {"name": obj.name, "size_m": [round(w, 4), round(h, 4)], "image": _image_info(img, rel),
            "material": mat.name, "mode": mode, "bbox_min": H._round_vec(mn, 4), "bbox_max": H._round_vec(mx, 4),
-           "note": "Düzlem dik durur ve -Y yönüne bakar. Duvara asmak için: blender_arrange mode='relative' "
-                   "relation='in_front_of' target=<duvar> gap=0.005 (veya rotation ile döndürün)."}
+           "note": "Düzlem dik durur ve -Y yönüne bakar. Duvara asmak için: blender_place_on_wall "
+                   "object='%s' wall=<north|south|east|west> center_height=1.5 offset=<m>." % obj.name}
     if frame_obj is not None:
         res["frame"] = frame_obj.name
     return res
@@ -380,6 +619,209 @@ def _child_of(obj, root, col):
     obj.parent = root
     obj.matrix_parent_inverse = mathutils.Matrix.Identity(4)
     return obj
+
+
+# Rotation about Z that turns an object's front (-Y, the MCP convention) to face INTO the room from a wall.
+_WALL_YAW = {"north": 0.0, "south": 180.0, "east": -90.0, "west": 90.0}
+
+
+def _boxes_mesh(name, boxes):
+    """Several separate boxes in one mesh (no shared vertices)."""
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    try:
+        for mn, mx in boxes:
+            res = bmesh.ops.create_cube(bm, size=1.0)
+            for v in res["verts"]:
+                v.co = Vector((mn[0] + (v.co.x + 0.5) * (mx[0] - mn[0]), mn[1] + (v.co.y + 0.5) * (mx[1] - mn[1]),
+                               mn[2] + (v.co.z + 0.5) * (mx[2] - mn[2])))
+        bm.to_mesh(me)
+    finally:
+        bm.free()
+    me.update()
+    return me
+
+
+def _glass_material():
+    """Window glass that does not block light: mostly transparent, reflective at grazing angles.
+    Transparent BSDF lets shadow rays (sun, sky) through in Cycles and EEVEE."""
+    mat = bpy.data.materials.get("MCP_WindowGlass")
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new("MCP_WindowGlass")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (400, 0)
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    tr.location = (0, 100)
+    tr.inputs["Color"].default_value = (0.96, 0.99, 0.98, 1.0)
+    gl = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    gl.location = (0, -150)
+    H._set_bsdf_input(gl, ("Base Color",), (0.9, 0.95, 0.95, 1.0))
+    H._set_bsdf_input(gl, ("Roughness",), 0.03)
+    lw = nt.nodes.new("ShaderNodeLayerWeight")
+    lw.location = (0, 300)
+    lw.inputs["Blend"].default_value = 0.15
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    mix.location = (200, 0)
+    nt.links.new(lw.outputs["Fresnel"], mix.inputs[0])
+    nt.links.new(tr.outputs[0], mix.inputs[1])
+    nt.links.new(gl.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+    if hasattr(mat, "use_transparent_shadow"):
+        mat.use_transparent_shadow = True
+    mat.diffuse_color = (0.8, 0.9, 0.95, 0.3)
+    return mat
+
+
+def _fit_opening(name, kind, w, h, t, center, yaw_deg, root, col):
+    """Window: frame ring + glass + inner sill. Door: U-shaped casing (jamb lining) + closed leaf + handles.
+    Built in the opening's frame (x along the wall, +y outwards, z up, origin = opening centre, mid-wall)
+    and parented to the room root. Returns {role: object}."""
+    parts = {}
+    fw = min(0.06, w * 0.15, h * 0.15)
+    if kind == "window":
+        fd = min(0.08, t * 0.8)
+        parts["frame"] = _ring_mesh(name + "_Frame", w, h, w - 2 * fw, h - 2 * fw, -fd / 2, fd / 2, bevel=0.004)
+        gw, gh = w / 2 - fw, h / 2 - fw
+        g = bpy.data.meshes.new(name + "_Glass")
+        g.from_pydata([(-gw, 0.0, -gh), (gw, 0.0, -gh), (gw, 0.0, gh), (-gw, 0.0, gh)], [], [(0, 1, 2, 3)])
+        g.update()
+        parts["glass"] = g
+        parts["sill"] = _boxes_mesh(name + "_Sill", [((-w / 2 - 0.05, -t / 2 - 0.04, -h / 2 - 0.03),
+                                                      (w / 2 + 0.05, -fd / 2, -h / 2))])
+    else:
+        depth = t + 0.02
+        zb, zt = -h / 2, h / 2
+        bm = bmesh.new()
+        try:
+            P._extrude_outline(bm, [(-w / 2, zb), (-w / 2 + fw, zb), (-w / 2 + fw, zt - fw), (w / 2 - fw, zt - fw),
+                                    (w / 2 - fw, zb), (w / 2, zb), (w / 2, zt), (-w / 2, zt)],
+                               depth, lambda u, v, d: (u, -depth / 2 + d, v))
+            bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
+            me = bpy.data.meshes.new(name + "_Casing")
+            bm.to_mesh(me)
+            me.update()
+        finally:
+            bm.free()
+        parts["casing"] = me
+        parts["leaf"] = _boxes_mesh(name + "_Leaf", [((-w / 2 + fw + 0.003, -0.02, zb + 0.008),
+                                                      (w / 2 - fw - 0.003, 0.02, zt - fw - 0.003))])
+        hx, hz = w / 2 - fw - 0.07, zb + min(1.0, h * 0.48)
+        boxes = []
+        for s in (-1.0, 1.0):  # one lever on each side of the leaf
+            boxes.append(((hx - 0.012, min(s * 0.02, s * 0.052), hz - 0.012), (hx + 0.012, max(s * 0.02, s * 0.052), hz + 0.012)))
+            boxes.append(((hx - 0.115, min(s * 0.045, s * 0.065), hz - 0.009), (hx + 0.008, max(s * 0.045, s * 0.065), hz + 0.009)))
+        parts["handle"] = _boxes_mesh(name + "_Handle", boxes)
+
+    out = {}
+    for role, me in parts.items():
+        o = _child_of(bpy.data.objects.new("%s_%s" % (name, role.capitalize()), me), root, col)
+        o.location = center
+        o.rotation_euler = (0.0, 0.0, math.radians(yaw_deg))
+        out[role] = o
+    return out
+
+
+def _resolve_room(name):
+    if name:
+        return room_interior(name)
+    rooms = scene_rooms(bpy.context.scene)
+    if len(rooms) != 1:
+        raise HandlerError("'room' (oda adı) verin%s." % (": " + ", ".join(r.name for r in rooms) if rooms else
+                                                          " (sahnede blender_create_room ile kurulmuş oda yok)"))
+    return room_interior(rooms[0])
+
+
+def _local_aabb(obj, inv):
+    """Bounding box of an object's hierarchy in another frame (inv = that frame's inverse world matrix)."""
+    pts = []
+    for o in [obj] + list(obj.children_recursive):
+        if o.type in P.GEOM_TYPES and o.bound_box:
+            mw = inv @ o.matrix_world
+            pts.extend(mw @ Vector(c) for c in o.bound_box)
+    if not pts:
+        p = inv @ obj.matrix_world.to_translation()
+        return p.copy(), p.copy()
+    return (Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))),
+            Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts))))
+
+
+def cmd_place_on_wall(params, ctx):
+    obj = H._get_object(params["object"])
+    wall = params["wall"]
+    if wall not in _WALLS:
+        raise HandlerError("wall: north/south/east/west olmalı.")
+    if obj.parent is not None:
+        raise HandlerError("'%s' bir ebeveyne bağlı ('%s'); kök nesneyi yerleştirin veya blender_modify_object "
+                           "parent='' ile ayırın." % (obj.name, obj.parent.name))
+    _mn, _mx, root = _resolve_room(params.get("room"))
+    if root is not None:
+        M = root.matrix_world.normalized()
+        v = list(root[ROOM_PROP])
+        lmn, lmx = Vector(v[:3]), Vector(v[3:])
+    else:
+        M = mathutils.Matrix.Identity(4)
+        lmn, lmx = _mn, _mx
+    inv = M.inverted_safe()
+    along, sgn, ax = _WALLS[wall]
+    H._push_undo("place_on_wall")
+
+    if not params.get("keep_rotation"):
+        yaw = math.radians(_WALL_YAW[wall] + float(params.get("yaw_offset", 0.0))) + M.to_euler().z
+        if obj.rotation_mode in ("QUATERNION", "AXIS_ANGLE"):
+            obj.rotation_mode = "XYZ"
+        r = obj.rotation_euler
+        obj.rotation_euler = (r.x, r.y, yaw)
+    bpy.context.view_layer.update()
+
+    bmn, bmx = _local_aabb(obj, inv)
+    gap = float(params.get("gap", 0.005))
+    inner = lmx[ax] if sgn > 0 else lmn[ax]
+    d = Vector((0.0, 0.0, 0.0))
+    d[ax] = (inner - gap - bmx[ax]) if sgn > 0 else (inner + gap - bmn[ax])
+    if "offset" in params:
+        d[along] = float(params["offset"]) - (bmn[along] + bmx[along]) * 0.5
+    if "bottom_height" in params:
+        d.z = lmn.z + float(params["bottom_height"]) - bmn.z
+    elif "center_height" in params:
+        d.z = lmn.z + float(params["center_height"]) - (bmn.z + bmx.z) * 0.5
+    obj.location = obj.location + M.to_3x3() @ d
+    bpy.context.view_layer.update()
+
+    bmn, bmx = _local_aabb(obj, inv)
+    warnings = []
+    if bmn[along] < lmn[along] - 1e-3 or bmx[along] > lmx[along] + 1e-3:
+        warnings.append("Nesne duvar boyunu aşıyor; offset'i değiştirin.")
+    if bmn.z < lmn.z - 1e-3:
+        warnings.append("Nesne zeminin altına iniyor (bottom_height/center_height).")
+    if bmx.z > lmx.z + 1e-3:
+        warnings.append("Nesne tavanı aşıyor.")
+    thin = (bmx[ax] - bmn[ax]) <= 0.15
+    if root is not None:
+        for m in root.children:
+            if OPENING_PROP not in m:
+                continue
+            ml = inv @ m.matrix_world.to_translation()
+            if (ml[ax] - inner) * sgn <= 0:
+                continue  # an opening in another wall
+            ow, oh = m[OPENING_PROP]
+            if (bmn[along] < ml[along] + ow / 2 and bmx[along] > ml[along] - ow / 2
+                    and bmn.z < ml.z + oh / 2 and bmx.z > ml.z - oh / 2):
+                if m.get("mcp_kind") == "door":
+                    warnings.append("'%s' kapı boşluğunun önünü kapatıyor." % m.name)
+                elif thin:
+                    warnings.append("'%s' pencere boşluğunun üstüne denk geliyor." % m.name)
+    wmn, wmx = P._aabb(obj)
+    res = {"name": obj.name, "wall": wall, "room": root.name if root is not None else None,
+           "location": H._round_vec(obj.matrix_world.to_translation(), 4),
+           "rotation": [round(math.degrees(a), 3) for a in obj.matrix_world.to_euler()],
+           "bbox_min": H._round_vec(wmn, 4), "bbox_max": H._round_vec(wmx, 4), "gap": gap}
+    if warnings:
+        res["warning"] = " ".join(warnings)
+    return res
 
 
 def cmd_create_room(params, ctx):
@@ -450,6 +892,8 @@ def cmd_create_room(params, ctx):
 
     # ---- openings: boolean cutters in the room's local space -------------
     op_out = []
+    fit = params.get("fit_openings", True)
+    fitted_by_role = {}
     for op in openings:
         along, sgn, ax = _WALLS[op["wall"]]
         wall_obj = objs["Wall_" + op["wall"][0].upper()]
@@ -491,12 +935,33 @@ def cmd_create_room(params, ctx):
                    for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]
         bmn = Vector((min(c.x for c in corners), min(c.y for c in corners), min(c.z for c in corners)))
         bmx = Vector((max(c.x for c in corners), max(c.y for c in corners), max(c.z for c in corners)))
-        op_out.append({"marker": mark.name, "wall": op["wall"], "kind": op["kind"], "center": H._round_vec(wc, 4),
-                       "size": [op["width"], op["height"]], "bbox_min": H._round_vec(bmn, 4),
-                       "bbox_max": H._round_vec(bmx, 4), "inward": H._round_vec(rot @ Vector(inward), 3)})
+        entry = {"marker": mark.name, "wall": op["wall"], "kind": op["kind"], "center": H._round_vec(wc, 4),
+                 "size": [op["width"], op["height"]], "bbox_min": H._round_vec(bmn, 4),
+                 "bbox_max": H._round_vec(bmx, 4), "inward": H._round_vec(rot @ Vector(inward), 3)}
+        if fit:
+            fitted = _fit_opening(mark.name, op["kind"], op["width"], op["height"], t, center,
+                                  _WALL_YAW[op["wall"]], root, col)
+            for role, o in fitted.items():
+                fitted_by_role.setdefault(role, []).append(o.name)
+            entry["parts"] = {role: o.name for role, o in fitted.items()}
+        op_out.append(entry)
 
     meshes = list(objs.values())
     X._box_project(meshes, world=True, tile=1.0)
+    if fitted_by_role:
+        frame_objs = fitted_by_role.get("frame", []) + fitted_by_role.get("sill", []) + fitted_by_role.get("casing", [])
+        if frame_objs:
+            H.cmd_set_material({"material": name + "_OpeningFrameMat", "base_color": params.get("frame_color", "#F3F2EE"),
+                                "roughness": 0.4, "objects": frame_objs}, ctx)
+        glass = _glass_material()
+        for n in fitted_by_role.get("glass", []):
+            bpy.data.objects[n].data.materials.append(glass)
+        if fitted_by_role.get("leaf"):
+            P.cmd_material_preset({"preset": "wood", "objects": fitted_by_role["leaf"], "name": name + "_DoorMat",
+                                   "color": params.get("door_color", "#8A6440")}, ctx)
+        if fitted_by_role.get("handle"):
+            P.cmd_material_preset({"preset": "steel_brushed", "objects": fitted_by_role["handle"],
+                                   "name": name + "_HandleMat"}, ctx)
 
     # ---- default materials (the agent usually replaces them with pbr_material) ---------
     H.cmd_set_material({"material": params.get("wall_material") or (name + "_WallMat"),
@@ -751,4 +1216,6 @@ HANDLERS = {
     "pbr_material": cmd_pbr_material,
     "image_plane": cmd_image_plane,
     "create_room": cmd_create_room,
+    "place_on_wall": cmd_place_on_wall,
+    "make_seamless": cmd_make_seamless,
 }
